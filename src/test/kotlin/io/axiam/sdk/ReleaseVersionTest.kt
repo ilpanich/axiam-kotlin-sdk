@@ -8,9 +8,10 @@ import java.io.File
 /**
  * The change log and the version `gradle.properties` builds agree.
  *
- * Between releases the change log opens with `## [Unreleased]`: the version then names the pending
- * release and must be newer than every released heading. At release `[Unreleased]` is renamed to the
- * version, and the first heading must equal it.
+ * The change log may open with `## [Unreleased]`, kept empty above each release heading as Keep a
+ * Changelog has it. The version then names either the latest release (the release commit, and the
+ * time before the next bump) or the pending one, so it must not be older than any released heading.
+ * Without `[Unreleased]` the first heading is the release, and the version must equal it.
  */
 class ReleaseVersionTest {
 
@@ -24,8 +25,8 @@ class ReleaseVersionTest {
         val released = headings.filter { Regex("""\d+\.\d+\.\d+""").matches(it) }
         if (headings.first() == "Unreleased") {
             assertTrue(
-                compare(version, released.first()) > 0,
-                "version $version must be newer than the latest released heading ${released.first()}",
+                compare(version, released.first()) >= 0,
+                "version $version must not be older than the latest released heading ${released.first()}",
             )
         } else {
             assertEquals(version, released.first())
