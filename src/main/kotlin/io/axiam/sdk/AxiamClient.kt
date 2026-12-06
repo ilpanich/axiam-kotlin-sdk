@@ -256,6 +256,12 @@ class AxiamClient private constructor(
          * on a client that has none.
          */
         val presentsClientCertificate: Boolean,
+        /**
+         * CONTRACT.md §6.2 rule 4 (contract 1.70) — whether the SDK-built TLS
+         * context offers `X25519MLKEM768` first in this runtime. The REST answer
+         * additionally depends on [httpClient]'s connection specs.
+         */
+        val tlsOffersPostQuantum: Boolean,
     ) {
         companion object {
             /** The former `init {}` body: every one-time, session-wide construction step. */
@@ -361,6 +367,7 @@ class AxiamClient private constructor(
                     principalTenantId = java.util.concurrent.atomic.AtomicReference(null),
                     principalReachGate = principalReachGateRef,
                     presentsClientCertificate = b.clientCertPem != null,
+                    tlsOffersPostQuantum = tls.offersPostQuantum,
                 )
             }
         }
@@ -792,6 +799,23 @@ class AxiamClient private constructor(
 
     /** The shared, fully-configured OkHttpClient (cookie jar, strict TLS, header interceptor). */
     fun okHttpClient(): OkHttpClient = httpClient
+
+    /**
+     * CONTRACT.md §6.2 rule 4 (contract 1.70) — whether each TLS transport this SDK ships
+     * offers the hybrid post-quantum group `X25519MLKEM768`, in this runtime, as configured.
+     *
+     * Derived from the stack in use, with no network I/O: the running JDK must implement the
+     * group in JSSE and expose `SSLParameters.setNamedGroups` (JDK 20+), neither
+     * `jdk.tls.namedGroups` nor `jdk.tls.disabledAlgorithms` may exclude it, and — for `rest` —
+     * this client's OkHttp connection specs must allow TLS 1.3. Where the answer is `false` the
+     * transport negotiates classical key exchange and nothing fails. The JSSE API cannot report
+     * which group a connection negotiated, so this SDK exposes no
+     * `negotiatedKeyExchangeGroup` (§6.2 rule 5 is a SHOULD).
+     */
+    fun postQuantumKexAvailable(): PostQuantumKexAvailability = PostQuantumKexAvailability(
+        rest = core.tlsOffersPostQuantum && allowsTls13(httpClient.connectionSpecs),
+        amqp = core.tlsOffersPostQuantum,
+    )
 
     /** The single [JwksVerifier] used by the §10 middleware to verify sessions. */
     fun jwksVerifier(): JwksVerifier = jwksVerifier
@@ -3245,6 +3269,14 @@ class AxiamClient private constructor(
          * same-host request), which the server does not read.
          */
         const val ACTING_TENANT_HEADER: String = "X-Axiam-Tenant"
+
+        /**
+         * §6.2: whether any TLS connection spec in [specs] can negotiate TLS 1.3 — the only
+         * version in which `X25519MLKEM768` exists. A spec with no version list allows all.
+         */
+        internal fun allowsTls13(specs: List<okhttp3.ConnectionSpec>): Boolean = specs.any {
+            it.isTls && it.tlsVersions?.contains(okhttp3.TlsVersion.TLS_1_3) ?: true
+        }
 
         private const val LOGIN_PATH = "/api/v1/auth/login"
         private const val MFA_VERIFY_PATH = "/api/v1/auth/mfa/verify"

@@ -106,7 +106,11 @@ public class RabbitMqReactorTransport(
  *   different scheme.
  *
  * The TLS stack itself is [TlsFactory] — the same strict builder the REST client
- * uses for §6/§6.1, rather than a second one that could drift from it.
+ * uses for §6/§6.1, rather than a second one that could drift from it. That
+ * includes §6.2 (contract 1.70): the factory's sockets (blocking IO) and SSL
+ * engines (NIO) offer `X25519MLKEM768` first wherever the running JDK can — see
+ * [io.axiam.sdk.AxiamClient.postQuantumKexAvailable]'s `amqp` — and fall back to
+ * classical key exchange where it cannot.
  *
  * @param uri the broker URI; must be `amqps://`
  * @param customCaPem optional PEM CA to add to the system trust store

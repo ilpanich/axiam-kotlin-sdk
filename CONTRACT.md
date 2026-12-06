@@ -1126,7 +1126,7 @@ supported answer, and "declines on transport X, because …" is.
 | typescript | _pending_ | _pending_ | _pending_ |
 | python | _pending_ | _pending_ | _pending_ |
 | java | _pending_ | _pending_ | _pending_ |
-| kotlin | _pending_ | _pending_ | _pending_ |
+| kotlin | JDK JSSE via the SDK's own `SSLContext` (per-connection `SSLParameters.setNamedGroups`, never `jdk.tls.namedGroups`) / declines gRPC, because this SDK ships no gRPC transport / the same JSSE `SSLContext` under the RabbitMQ Java client (§22 reactor, blocking IO and NIO) | a JDK whose JSSE implements `X25519MLKEM768` and has `setNamedGroups` (JDK 20+); observed on OpenJDK 25.0.5, absent from JDK 17 and 21 | classical key exchange (x25519 first), `postQuantumKexAvailable()` reports `rest`/`amqp` `false`, nothing fails |
 | csharp | _pending_ | _pending_ | _pending_ |
 | php | _pending_ | _pending_ | _pending_ |
 | go | _pending_ | _pending_ | _pending_ |
