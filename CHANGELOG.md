@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Contract 1.70 — post-quantum key exchange (§6.2).** Every TLS connection the SDK opens itself — the REST
+  transport (OkHttp and the JWKS fetch) and the §22 reactor's `reactorConnectionFactory` (blocking IO and NIO) —
+  offers the hybrid group `X25519MLKEM768` first wherever the running JDK can (a JSSE that implements it, plus
+  `SSLParameters.setNamedGroups`, JDK 20+), with the JDK's default classical groups (x25519, secp256r1, …) behind it.
+  It is configured per connection through a wrapper around the SDK's own `SSLContext`; no system or security
+  property, provider or default context is touched, and a caller's base `OkHttpClient` is never modified. It is
+  never required: below the floor the handshake is classical and nothing fails. New
+  `AxiamClient.postQuantumKexAvailable()` returns `PostQuantumKexAvailability(rest, amqp)`, derived from the stack in
+  use without network I/O. JSSE cannot report the negotiated group, so no `negotiatedKeyExchangeGroup` is exposed.
+  Tests run hybrid-only and X25519-only TLS 1.3 servers (a Go program under `src/test/go`, or a JDK server where the
+  JDK can restrict one) for REST and AMQP, plus a no-global-state test. CI installs Go for them.
+
 ## [1.5.0] - 2026-12-06
 
 ### Added
