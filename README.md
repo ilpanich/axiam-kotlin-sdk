@@ -39,6 +39,17 @@ This SDK conforms to **contract 1.69**: CONTRACT.md §1–§7 (§1.1's `getUserI
 1.38 shape: all **thirteen** operations, including the four public "Sign in with X" entry points,
 as `suspend` functions on the same `AxiamClient`.
 
+**Contract 1.71 — ECDSA P-384 and P-521 keys (§34.15).** This SDK also meets contract 1.71's §34.15; contract
+1.70's §6.2 (post-quantum key exchange) is **not** implemented, so the claim above is 1.69 plus §34.15, not 1.70.
+No operation is added. `KeyAlgorithm` gains `ECDSA_P384` (`"EcdsaP384"`) and `ECDSA_P521` (`"EcdsaP521"`), and is
+decoded as an **open** enum exactly as `CertificateType` is (§27.13 rule 2): a value this SDK does not know decodes
+to `KeyAlgorithm.UNKNOWN` instead of failing the response, and `UNKNOWN` is refused locally if carried back into a
+write (§34.4 R-22). Request builders accept both new values. (d) A PEM PKCS#8 ECDSA P-384 **and** P-521 §6.1 client
+identity loads and is presented: the JDK's JSSE signs with both curves. (e) A server certificate on P-384 or
+P-521 under a P-384 or P-521 CA trusted through `customCa` is verified like any other: JSSE verifies both. Tests
+run a real mTLS handshake for each curve. `EcdsaP384` is the value for a `Server` certificate a browser will
+validate — browsers refuse Ed25519 (leaf or CA) and P-521 TLS leaves.
+
 **Contract 1.69 — back-channel logout tokens carry their JWKS `kid` (§34.13, #880).** No operation is added and
 no API changes. §12.7.3 rule 1: `verifyLogoutToken` selects the key **by `kid`**, through the same §12.4 verifier
 as the ID token — a token with no `kid` is refused as `unknown_kid` (no single-key fallback, no trying every
@@ -230,8 +241,8 @@ rather than folded into the range because they landed after this SDK already sta
 would turn a statement that was true when written into a different claim without anyone editing it.
 
 `CONTRACT.md`, `openapi.json`, `management-registry.json` and `proto/` are vendored byte for byte
-from `axiam` (contract 1.69) at `c4c4e44` (`proto/` unchanged since 1.62; spec digest
-`sha256:badfb480…d59ca`), and the §27 surface is generated from them. See
+from `axiam` (contract 1.71) at `656b055` (`proto/` unchanged since 1.62; spec digest
+`sha256:b405dda9…13639`), and the §27 surface is generated from them. See
 [MCP resource-server helpers](#mcp-resource-server-helpers-ioaxiamsdkmcp-28-opt-in) below for §28.
 
 **§27 is the Management API** — all 202 operations across 29 namespaces, with the §27.6 declarative
@@ -452,6 +463,9 @@ AxiamClient.builder(baseUrl, "acme")
     )
     .build()
 ```
+
+The key may be RSA, Ed25519 or ECDSA, including P-384 and P-521 (contract 1.71, §34.15); the JDK's TLS stack
+signs and verifies with every one of them, so no curve is refused at construction.
 
 ### Device login (§6.1 rules 6–10, contract 1.51)
 

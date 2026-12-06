@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Contract 1.71 — ECDSA P-384 and P-521 keys (§34.15).** `KeyAlgorithm` gains `ECDSA_P384` (`"EcdsaP384"`) and
+  `ECDSA_P521` (`"EcdsaP521"`), regenerated from the re-vendored `openapi.json` / `management-registry.json`
+  (`CONTRACT.md` re-vendored too). It stays an open enum: an unknown value decodes to `KeyAlgorithm.UNKNOWN`
+  without failing the response and is never re-sent. A P-384 or P-521 PEM PKCS#8 §6.1 client identity loads and
+  is presented, and a P-384/P-521 server chain trusted through `customCa` verifies; new tests cover both curves
+  with a real mTLS handshake. Contract 1.70's §6.2 (post-quantum key exchange) is not part of this change.
+
 ## [1.4.2] - 2026-12-05
 
 ### Changed
