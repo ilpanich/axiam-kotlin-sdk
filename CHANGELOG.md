@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-07
+
 ### Added
 
 - **Contract 1.70 — post-quantum key exchange (§6.2).** Every TLS connection the SDK opens itself — the REST
@@ -20,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use without network I/O. JSSE cannot report the negotiated group, so no `negotiatedKeyExchangeGroup` is exposed.
   Tests run hybrid-only and X25519-only TLS 1.3 servers (a Go program under `src/test/go`, or a JDK server where the
   JDK can restrict one) for REST and AMQP, plus a no-global-state test. CI installs Go for them.
+
+- Offer X25519MLKEM768 first on REST and AMQP (contract 1.70, §6.2)
+
+### Changed
+
+- re-sync CONTRACT.md at contract version 1.71
+
+- re-sync CONTRACT.md with all eleven §6.2 posture rows
 
 ## [1.5.0] - 2026-12-06
 
