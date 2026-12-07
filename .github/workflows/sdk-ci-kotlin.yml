@@ -78,7 +78,7 @@ jobs:
       # tls.X25519MLKEM768 needs Go >= 1.24; the runner image's default Go may
       # be older, and without a server the hybrid-only tests would skip.
       - name: Set up Go (test-only TLS server for §6.2)
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: '1.24'
           cache: false
