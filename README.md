@@ -31,7 +31,7 @@ Source: [ilpanich/axiam-kotlin-sdk](https://github.com/ilpanich/axiam-kotlin-sdk
 
 ## Contract conformance
 
-This SDK conforms to **contract 1.69**: CONTRACT.md §1–§7 (§1.1's `getUserInfo` and §1.1.1's
+This SDK conforms to **contract 1.71**: CONTRACT.md §1–§7 including §6.2 (§1.1's `getUserInfo` and §1.1.1's
 `validateToken`/`introspectToken` declined — gRPC-only, and this SDK ships no gRPC transport; see
 [Scope of this SDK (v1)](#scope-of-this-sdk-v1) below), §9–§13 and §12.7, §14, §15, §17, §19,
 §20, §21, §22, §23, §24, §25, §26, §27, §28 (including §6.1 mTLS), and §28.12, §29, §30, §31, §32,
@@ -39,9 +39,8 @@ This SDK conforms to **contract 1.69**: CONTRACT.md §1–§7 (§1.1's `getUserI
 1.38 shape: all **thirteen** operations, including the four public "Sign in with X" entry points,
 as `suspend` functions on the same `AxiamClient`.
 
-**Contract 1.71 — ECDSA P-384 and P-521 keys (§34.15).** This SDK also meets contract 1.71's §34.15; contract
-1.70's §6.2 (post-quantum key exchange) is **not** implemented, so the claim above is 1.69 plus §34.15, not 1.70.
-No operation is added. `KeyAlgorithm` gains `ECDSA_P384` (`"EcdsaP384"`) and `ECDSA_P521` (`"EcdsaP521"`), and is
+**Contract 1.71 — ECDSA P-384 and P-521 keys (§34.15).** This SDK meets contract 1.71's §34.15. No operation is
+added. `KeyAlgorithm` gains `ECDSA_P384` (`"EcdsaP384"`) and `ECDSA_P521` (`"EcdsaP521"`), and is
 decoded as an **open** enum exactly as `CertificateType` is (§27.13 rule 2): a value this SDK does not know decodes
 to `KeyAlgorithm.UNKNOWN` instead of failing the response, and `UNKNOWN` is refused locally if carried back into a
 write (§34.4 R-22). Request builders accept both new values. (d) A PEM PKCS#8 ECDSA P-384 **and** P-521 §6.1 client
@@ -49,6 +48,12 @@ identity loads and is presented: the JDK's JSSE signs with both curves. (e) A se
 P-521 under a P-384 or P-521 CA trusted through `customCa` is verified like any other: JSSE verifies both. Tests
 run a real mTLS handshake for each curve. `EcdsaP384` is the value for a `Server` certificate a browser will
 validate — browsers refuse Ed25519 (leaf or CA) and P-521 TLS leaves.
+
+**Contract 1.70 — post-quantum key exchange (§6.2, §34.14).** This SDK conforms to contract 1.70 §6.2: the REST
+transport and the §22 AMQP reactor transport offer the hybrid group `X25519MLKEM768` first wherever the running JDK
+can, never require it, configure only the TLS contexts the SDK builds, and report what they will offer through
+`AxiamClient.postQuantumKexAvailable()`. The floor per transport, and what happens below it, is in
+[Post-quantum key exchange (§6.2)](#post-quantum-key-exchange-62). No operation is added and no schema changes.
 
 **Contract 1.69 — back-channel logout tokens carry their JWKS `kid` (§34.13, #880).** No operation is added and
 no API changes. §12.7.3 rule 1: `verifyLogoutToken` selects the key **by `kid`**, through the same §12.4 verifier
@@ -466,6 +471,51 @@ AxiamClient.builder(baseUrl, "acme")
 
 The key may be RSA, Ed25519 or ECDSA, including P-384 and P-521 (contract 1.71, §34.15); the JDK's TLS stack
 signs and verifies with every one of them, so no curve is refused at construction.
+
+### Post-quantum key exchange (§6.2)
+
+Conforms to contract **1.70 §6.2**. Every TLS connection this SDK opens itself offers the hybrid key-exchange group
+`X25519MLKEM768` (ML-KEM-768 combined with X25519) **first**, wherever the running JDK can, so a session recorded
+today cannot be decrypted later by breaking only one of the two. It changes key exchange only: certificates, their
+signatures, the TLS `CertificateVerify` signature, AXIAM's EdDSA JWTs and the PKI stay classical.
+
+```kotlin
+val pq = client.postQuantumKexAvailable()   // PostQuantumKexAvailability(rest = true, amqp = true)
+```
+
+| Transport | TLS stack | Offers `X25519MLKEM768` from | Below that floor |
+|---|---|---|---|
+| REST (OkHttp, the JWKS fetch included) | the JDK's JSSE, through the SDK's own `SSLContext` | a JDK whose JSSE implements the group **and** has `SSLParameters.setNamedGroups` (JDK 20+). Verified on OpenJDK 25.0.5 (Ubuntu build), where JSSE lists it; JDK 17 and 21 do not implement it. | classical key exchange (X25519 first), the query reports `rest = false`, nothing fails |
+| AMQP (§22 `reactorConnectionFactory`, blocking IO and NIO) | the same JSSE `SSLContext` | the same JDK floor | the same: classical, `amqp = false`, nothing fails |
+
+There is no gRPC transport in this SDK, so there is no `grpc` answer.
+
+**How it is configured.** The JDK has no per-context named-group setting, only a per-connection one and the
+process-wide `jdk.tls.namedGroups` property, which §6.2 rule 3 forbids an SDK to touch. The SDK therefore hands out
+its own `SSLContext` through a thin wrapper that, on every socket and SSL engine it creates, moves `X25519MLKEM768`
+to the front of that connection's group list. The rest of the list is the JDK's own default order (x25519,
+secp256r1, secp384r1, … on a stock JDK), so X25519 and P-256 stay offered as fallbacks. Recent JDKs already put the
+group first by default; the explicit setting makes it first regardless, including where an operator's
+`jdk.tls.namedGroups` lists it later. Nothing process-wide is changed: no system or security property, no
+provider, no default `SSLContext` or default HTTPS socket factory — a test asserts all of them are unchanged after a
+handshake.
+
+**What the query reports.** `postQuantumKexAvailable()` derives each answer from the stack in use and performs no
+network I/O. It is `true` only when the JDK implements the group, exposes `setNamedGroups`, neither
+`jdk.tls.namedGroups` nor `jdk.tls.disabledAlgorithms` excludes it, and TLS 1.3 is enabled. It reports on a
+caller-supplied client honestly: a base `OkHttpClient` given to `Builder.httpClient(...)` is never modified (the SDK
+derives its own client from it with `newBuilder()` and applies its own TLS stack), and if that base client's
+connection specs exclude TLS 1.3, `rest` is `false`. A caller who replaces the socket factory or SSL context of the
+`ConnectionFactory` that `reactorConnectionFactory` returns owns that replacement's key exchange. On Android, where
+the TLS provider is Conscrypt rather than the JDK's JSSE, the query is `false` unless that provider implements both.
+
+**Offered, never required.** A server, broker or proxy that does not support the group negotiates a classical one,
+and the handshake succeeds; there is no "require post-quantum" switch. AXIAM 1.5.0's REST and gRPC listeners support
+the group; a RabbitMQ broker or reverse proxy in front of AXIAM negotiates whatever it supports.
+
+**The negotiated group is not exposed.** JSSE has no public API that reports which named group a connection
+negotiated, so this SDK has no `negotiatedKeyExchangeGroup` (§6.2 rule 5 is a SHOULD). To see it, run the JVM with
+`-Djavax.net.debug=ssl:handshake` in a diagnostic session.
 
 ### Device login (§6.1 rules 6–10, contract 1.51)
 

@@ -27,11 +27,18 @@ import javax.net.ssl.X509TrustManager
  *   is installed as a `KeyManager` passed as the FIRST argument to
  *   `SSLContext.init`, kept strictly separate from the trust-manager path so
  *   the CI TLS-bypass gate is never tripped.
+ * - Post-quantum key exchange (§6.2, contract 1.70): the context is handed to
+ *   [PostQuantumTls.wrap], so every connection it creates offers
+ *   `X25519MLKEM768` first wherever the running JDK can — configured per
+ *   connection, never through a JVM-wide property.
  */
 object TlsFactory {
 
     /** The built socket factory plus the trust manager OkHttp needs alongside it. */
-    class Tls(val sslContext: SSLContext, val trustManager: X509TrustManager)
+    class Tls(val sslContext: SSLContext, val trustManager: X509TrustManager) {
+        /** Whether [sslContext] offers `X25519MLKEM768` first (§6.2); `false` below the runtime floor. */
+        val offersPostQuantum: Boolean get() = PostQuantumTls.offers(sslContext)
+    }
 
     /**
      * @param customCaPem    optional PEM CA to add to the system trust store
@@ -52,7 +59,7 @@ object TlsFactory {
         } catch (e: Exception) {
             throw NetworkError("failed to initialize TLS context: ${e.message}", e)
         }
-        return Tls(sslContext, trustManager)
+        return Tls(PostQuantumTls.wrap(sslContext), trustManager)
     }
 
     private fun buildTrustManager(customCaPem: ByteArray?): X509TrustManager {
