@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.5] - 2026-12-10
+
+### Changed
+
+- Bump the minor-patch group with 2 updates
+
+- Bump actions/setup-go from 6.5.0 to 7.1.0
+
 ## [1.5.1] - 2026-12-07
 
 ### Added
