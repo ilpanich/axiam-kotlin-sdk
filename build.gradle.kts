@@ -5,9 +5,9 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
-    id("org.jetbrains.dokka") version "2.3.0"
+    id("org.jetbrains.dokka") version "2.3.1"
     // Dokka 2 (V2 mode) ships the javadoc format as its own plugin.
-    id("org.jetbrains.dokka-javadoc") version "2.3.0"
+    id("org.jetbrains.dokka-javadoc") version "2.3.1"
     id("org.jetbrains.kotlinx.kover") version "0.9.11"
     `maven-publish`
     signing
@@ -52,7 +52,7 @@ dependencies {
     // JavaNetCookieJar (CookieManager-backed CookieJar adapter) — §4 cookie jar.
     implementation("com.squareup.okhttp3:okhttp-urlconnection:$okhttpVersion")
     // JWKS fetch/cache + EdDSA (Ed25519) verification — §9 local-verify companion.
-    implementation("com.nimbusds:nimbus-jose-jwt:10.11")
+    implementation("com.nimbusds:nimbus-jose-jwt:10.11.1")
     // nimbus delegates Ed25519 sign/verify to Tink — required at runtime for the
     // EdDSA JWKS verification path (mirrors the Java SDK's tink dependency).
     implementation("com.google.crypto.tink:tink:1.24.0")
