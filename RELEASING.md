@@ -134,8 +134,9 @@ with the commands above.
 Nothing leaves the runner: it publishes to the runner's own `~/.m2`, and the
 job holds no `CENTRAL_TOKEN_*` secret to reach the staging API with.
 
-It is skipped on pull requests from forks, whose token cannot mint an OIDC
-token whatever the job's `permissions:` say.
+It is skipped on pull requests from forks, which receive no repository secrets
+and a read-only token; the pull-request jobs do not sign keyless at all, so the
+skip only avoids running a job that has nothing to do there.
 
 If the Portal ever starts *rejecting* rather than warning on an invalid
 Sigstore signature — Sonatype has said it intends to — a bad bundle will only
