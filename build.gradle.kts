@@ -498,14 +498,14 @@ signing {
 // need `id-token: write` on the job) and otherwise falls back to a browser
 // flow, which it refuses outright when CI=true. A default-on plugin would
 // therefore turn `./gradlew publishToMavenLocal` on a laptop into a browser
-// prompt. Switched on with `-Psigstore.enabled=true` in exactly two places:
-// the `sigstore-sign-gate` PR job and the tag-triggered publish job.
+// prompt. Switched on with `-Psigstore.enabled=true` only on
+// the release path: the tag-triggered publish job. Pull-request jobs never
+// sign keyless (SB-26 / N11).
 //
 // The plugin removes the `.sigstore.json.asc` files that Gradle's `signing`
 // plugin would otherwise produce (its
 // `dev.sigstore.sign.remove.sigstore.json.asc` default) — Central wants a
-// signature per artifact, not a signature of a signature. The PR gate asserts
-// that this still holds.
+// signature per artifact, not a signature of a signature.
 //
 // Applied here, after `publishing`/`signing`, purely for readability: the
 // plugin reacts to publications and their artifacts through live collections,

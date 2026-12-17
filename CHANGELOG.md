@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Contract 1.72: re-vendored `CONTRACT.md`. §12.8 now binds the Go SDK's login glue; no new rule, no
+  new operation.
+
+### Security
+
+- **The OPAQUE library is never handed to JNA by bare or relative name on macOS or
+  Windows (SB-31, audit lead N26).** With no override set, the loader called
+  `Native.load("axiam_opaque_ffi")`, whose fallback is a leaf-name `dlopen` /
+  `LoadLibrary`, and the JVM's default `java.library.path` on both platforms includes
+  `.` — so the working directory could supply the image that later receives the
+  password. On macOS and Windows `-Daxiam.opaque.library` or `AXIAM_OPAQUE_LIBRARY` is
+  now required; without it OPAQUE reports unavailable. Linux keeps the base name, whose
+  search reads the working directory only through an empty or relative `LD_LIBRARY_PATH`
+  element (refused, see below) or a relative `jna.library.path` / `DT_RUNPATH` (the deployer's).
+- **The override must be an absolute path** on every platform (on Windows,
+  drive-qualified or UNC). A relative value was resolved against the working
+  directory; it is now refused and OPAQUE reports unavailable.
+- **Linux: an `LD_LIBRARY_PATH` with an empty or relative element is refused** when no
+  override is set (wave-7 review): the loader reads such an element as the working
+  directory, so the base name could find a planted library. OPAQUE then reports
+  unavailable, naming the override.
+- **An override that is not an existing absolute file is never handed to JNA** (wave-7
+  review): JNA keeps searching after an absolute path fails, extracting a classpath
+  resource of the same relative name, which can resolve against the working directory.
+- **Windows:** JNA's `open-flags` is set to `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+  LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` so the DLL's own dependencies are not resolved from
+  the working directory.
+- **Upgrade note (macOS, Windows):** a library found only on `java.library.path` or
+  the system search is no longer loaded; set the property or variable to its absolute
+  path.
+
 ## [1.6.0] - 2026-12-16
 
 ### Changed
