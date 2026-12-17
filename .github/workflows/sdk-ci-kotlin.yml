@@ -165,22 +165,28 @@ jobs:
       - name: dokkaJavadocJar
         run: ./gradlew dokkaJavadocJar --no-daemon
 
-  # H-1 (second half). Sigstore bundles did NOT ship with the rest of the H-1
-  # pass because the plugin configures on the *release* path, so a
-  # misconfiguration is invisible until the next tag and then breaks it — and no
-  # throwaway-version validation run was available. This job is the answer to
-  # that, and a better one than a one-off run: on every pull request it performs
-  # a REAL keyless signing of the real publication, proving the whole chain
-  # (Actions OIDC -> Fulcio certificate -> Rekor entry -> `.sigstore.json`
-  # attached to the publication) before a tag ever depends on it.
+  # H-1 (second half), narrowed by SB-26 (N11). This pull-request job used to
+  # perform a REAL keyless signing of the publication built from the PR's own
+  # Gradle files, under `id-token: write`. Fulcio therefore issued a certificate
+  # whose identity is `.../sdk-ci-kotlin.yml@refs/pull/<N>/merge` for artifacts
+  # of the PR author's choosing, and any consumer policy that matches this
+  # repository by prefix accepted it as a release. Unreviewed code must not be
+  # able to mint a signing identity, so this job has NO `id-token` permission and
+  # signs nothing keyless (no `-Psigstore.enabled`).
+  #
+  # What stays here is everything that does not need an identity: the build, the
+  # ephemeral-GPG signing and the assertion that every published file gets its
+  # `.asc`. The keyless half (Actions OIDC -> Fulcio -> Rekor -> `.sigstore.json`)
+  # is exercised only on the release path, by the tag-triggered `publish` job,
+  # which runs after `verify-tag-on-main` under the `maven-central` environment.
+  # The cost: a Sigstore-plugin misconfiguration is visible at the tag rather than
+  # on the PR. Accepted, and cheaper than a signing identity for PR-controlled
+  # code.
   #
   # Nothing leaves the runner: `publishToMavenLocal` writes to the runner's own
   # ~/.m2 and never touches the OSSRH Staging API, and this job holds no
-  # CENTRAL_TOKEN_* secret to reach it with.
-  #
-  # Same-repository pull requests only. A fork's `pull_request` token cannot mint
-  # an OIDC token whatever `permissions:` says, so on a fork this job would fail
-  # for a reason that has nothing to do with the contributor's change.
+  # CENTRAL_TOKEN_* secret to reach it with. Job id and name are unchanged so that
+  # a required-status-check configured on them keeps working.
   sigstore-sign-gate:
     name: Sigstore bundle gate (H-1)
     if: >-
@@ -189,12 +195,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Fulcio issues the signing certificate against this job's OIDC identity.
-      # Without this permission ACTIONS_ID_TOKEN_REQUEST_URL is absent,
-      # sigstore-java finds no ambient provider, and — because CI=true disables
-      # its browser fallback — fails fast rather than hanging on a prompt no one
-      # can answer.
-      id-token: write
+      # Deliberately no `id-token: write`: a pull-request job must not be able to
+      # obtain a Fulcio certificate (SB-26 / N11).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Set up JDK 17
@@ -205,13 +207,6 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c  # v6.4.1
 
-      # PGP alongside Sigstore, because the INTERACTION is the part worth
-      # testing: Gradle's `signing` plugin reacts to artifacts being added to a
-      # publication, so left alone it would sign the Sigstore bundles too and
-      # publish `.sigstore.json.asc` files Central has no use for. The sigstore
-      # plugin removes them; the assertion below is what notices if that ever
-      # stops being true.
-      #
       # The key is ephemeral, throwaway and CI-only (never committed, one-day
       # expiry, empty passphrase) — the real GPG_PRIVATE_KEY is never exposed to
       # a PR-triggered job. RSA rather than the ed25519 the Maven-side gate
@@ -230,16 +225,16 @@ jobs:
             echo "AXIAM_EPHEMERAL_KEY_EOF"
           } >> "${GITHUB_ENV}"
 
-      - name: publishToMavenLocal with Sigstore signing (real signing, nothing uploaded)
+      - name: publishToMavenLocal with PGP signing only (nothing uploaded)
         env:
           GPG_PASSPHRASE: ''
-        run: ./gradlew publishToMavenLocal --no-daemon -Psigstore.enabled=true
+        run: ./gradlew publishToMavenLocal --no-daemon
 
       # A green signing task is not the claim; the claim is that the deployment
       # will carry a bundle for every file it uploads. Assert it over what was
       # actually installed, so a publishable artifact added later (a new
       # classifier, a second publication) is covered without editing this list.
-      - name: Assert a .sigstore.json exists for every publishable file
+      - name: Assert a PGP signature exists for every publishable file
         run: |
           set -euo pipefail
           version="$(grep -E '^version=' gradle.properties | cut -d= -f2)"
@@ -258,13 +253,6 @@ jobs:
               *.asc|*.sigstore.json|*.md5|*.sha1|*.sha256|*.sha512|maven-metadata-local.xml)
                 continue ;;
             esac
-            if [ ! -f "${dir}/${name}.sigstore.json" ]; then
-              echo "::error::missing Sigstore bundle for ${name}"
-              missing=1
-            elif ! python3 -c "import json,sys; json.load(open(sys.argv[1]))" "${dir}/${name}.sigstore.json"; then
-              echo "::error::${name}.sigstore.json is not valid JSON"
-              missing=1
-            fi
             if [ ! -f "${dir}/${name}.asc" ]; then
               echo "::error::missing PGP signature for ${name}"
               missing=1
@@ -287,7 +275,7 @@ jobs:
           fi
 
           [ "${missing}" -eq 0 ] || exit 1
-          echo "OK: every publishable file has both a .asc and a .sigstore.json."
+          echo "OK: every publishable file has a .asc."
 
   # Publishing to Maven Central is IRREVERSIBLE and refuses to re-use a version.
   # Git tags are not branch-scoped, so a release tag cut on a feature branch must

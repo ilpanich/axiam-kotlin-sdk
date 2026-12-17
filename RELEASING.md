@@ -57,12 +57,17 @@ instead.
 
 Two independent statements of origin ship with every release, and neither can
 be produced by the Portal token that performed the upload. Both are signed with
-the release workflow's OIDC identity.
+the release workflow's OIDC identity: `sdk-ci-kotlin.yml` run for the release tag
+`refs/tags/v<version>`. Verify against exactly that identity. A policy that
+matches the repository by prefix also accepts a run of any other workflow, or of
+this one from a branch or pull request, and is not a release check.
 
 **1. The GitHub build-provenance attestation**, held by GitHub:
 
 ```sh
-gh attestation verify axiam-sdk-kotlin-<version>.jar --repo ilpanich/axiam-kotlin-sdk
+gh attestation verify axiam-sdk-kotlin-<version>.jar --repo ilpanich/axiam-kotlin-sdk \
+  --signer-workflow ilpanich/axiam-kotlin-sdk/.github/workflows/sdk-ci-kotlin.yml \
+  --source-ref refs/tags/v<version>
 ```
 
 **2. The Sigstore bundle**, served by Maven Central itself. Every published
@@ -76,7 +81,7 @@ curl -sO "$base/axiam-sdk-kotlin-<version>.jar.sigstore.json"
 
 cosign verify-blob \
   --bundle axiam-sdk-kotlin-<version>.jar.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/ilpanich/axiam-kotlin-sdk/' \
+  --certificate-identity 'https://github.com/ilpanich/axiam-kotlin-sdk/.github/workflows/sdk-ci-kotlin.yml@refs/tags/v<version>' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   axiam-sdk-kotlin-<version>.jar
 ```
@@ -116,13 +121,15 @@ that sign, which the publish job already had for the attestation.
 ### The gate that replaced the throwaway-version run
 
 This change lands on the release path, where a mistake is invisible until the
-next tag and then breaks it. The `sigstore-sign-gate` PR job is what makes that
-acceptable: on every same-repository pull request it performs a **real** keyless
-signing of the real publication — Actions OIDC, a Fulcio certificate, a Rekor
-entry, a `.sigstore.json` per file — with an ephemeral GPG key alongside it, so
-the interaction between the two signers is exercised too. It then asserts that
-every published file has both a `.asc` and a `.sigstore.json`, and that no
-`.sigstore.json.asc` was produced.
+next tag. The `sigstore-sign-gate` PR job does **not** exercise the keyless half:
+pull-request jobs hold no `id-token` permission and never sign keyless, because
+a certificate for `sdk-ci-kotlin.yml@refs/pull/<N>/merge` over a publication
+built from the PR's own Gradle files would otherwise be a bundle that a
+prefix-matching consumer policy accepts as a release. The job publishes to the
+runner's `~/.m2` with an ephemeral PGP key only and asserts every published file
+has a `.asc`. The first real keyless signing is the tag-triggered `publish` job,
+so check the first run of a new tag's `publish` job, and the bundle it produces,
+with the commands above.
 
 Nothing leaves the runner: it publishes to the runner's own `~/.m2`, and the
 job holds no `CENTRAL_TOKEN_*` secret to reach the staging API with.
@@ -131,5 +138,6 @@ It is skipped on pull requests from forks, whose token cannot mint an OIDC
 token whatever the job's `permissions:` say.
 
 If the Portal ever starts *rejecting* rather than warning on an invalid
-Sigstore signature — Sonatype has said it intends to — this gate is what
-catches it a pull request early rather than at a tag.
+Sigstore signature — Sonatype has said it intends to — a bad bundle will only
+be caught at the tag, since no pull-request job signs keyless any more. Treat the
+first release after any Sigstore plugin or toolchain change as a dry run.
