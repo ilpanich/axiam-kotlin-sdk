@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
@@ -131,10 +132,85 @@ class OpaqueBindingTest {
         assertNull(OpaqueLibrary.libraryTarget(osName, " "))
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = ["", "/usr/local/lib", "/usr/local/lib:/opt/axiam/lib", "/a:/b:/c"])
+    @DisplayName("Linux keeps the base name when LD_LIBRARY_PATH is unset or all absolute")
+    fun linuxKeepsTheBaseNameWhenLdLibraryPathIsSafe(ld: String) {
+        assertEquals("axiam_opaque_ffi", OpaqueLibrary.libraryTarget("Linux", null, ld))
+        assertEquals("axiam_opaque_ffi", OpaqueLibrary.libraryTarget("Linux", null, null))
+    }
+
+    // Review L1: an empty LD_LIBRARY_PATH element means "." and a relative one resolves against
+    // the working directory, so the base name could find a planted library there.
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            "/usr/local/lib:", ":/usr/local/lib", "/a::/b", "lib", "/a:rel/dir", ".", "/a:.", ":", "::",
+        ],
+    )
+    @DisplayName("Linux refuses the base name when LD_LIBRARY_PATH has an empty or relative element")
+    fun linuxRefusesTheBaseNameOnAnUnsafeLdLibraryPath(ld: String) {
+        assertNull(OpaqueLibrary.libraryTarget("Linux", null, ld))
+        // An explicit absolute override never goes through the search.
+        assertEquals("/srv/lib.so", OpaqueLibrary.libraryTarget("Linux", "/srv/lib.so", ld))
+    }
+
+    // Review L2: JNA keeps searching after an absolute path fails (classpath resource extraction,
+    // relative to the cwd). An absolute path that is not a file is never handed over.
     @Test
-    @DisplayName("Linux keeps the base name, whose search never reads the working directory")
-    fun linuxKeepsTheBaseName() {
-        assertEquals("axiam_opaque_ffi", OpaqueLibrary.libraryTarget("Linux", null))
+    @DisplayName("an absolute override that is not a file is never handed to JNA, even with a planted resource")
+    fun anAbsentAbsoluteOverrideIsNeverHandedToJna(@TempDir dir: java.nio.file.Path) {
+        val planted = dir.resolve("opt/absent/libaxiam_opaque_ffi.so")
+        java.nio.file.Files.createDirectories(planted.parent)
+        java.nio.file.Files.writeString(planted, "not a library")
+        val handed = mutableListOf<String>()
+
+        assertNull(OpaqueLibrary.attemptLoad("Linux", "/opt/absent/libaxiam_opaque_ffi.so", null) { t, _ ->
+            handed += t
+            null
+        })
+        // A directory is not a file either.
+        assertNull(OpaqueLibrary.attemptLoad("Linux", dir.toString(), null) { t, _ ->
+            handed += t
+            null
+        })
+        assertTrue(handed.isEmpty(), "JNA was handed $handed")
+
+        // An existing absolute file is handed over, as given.
+        OpaqueLibrary.attemptLoad("Linux", planted.toString(), null) { t, _ ->
+            handed += t
+            null
+        }
+        assertEquals(listOf(planted.toString()), handed)
+    }
+
+    @Test
+    @DisplayName("the base name is handed to JNA only when LD_LIBRARY_PATH is safe")
+    fun theBaseNameIsHandedToJnaOnlyWhenLdLibraryPathIsSafe() {
+        val handed = mutableListOf<String>()
+        assertNull(OpaqueLibrary.attemptLoad("Linux", null, "/a::/b") { t, _ ->
+            handed += t
+            null
+        })
+        assertTrue(handed.isEmpty())
+        OpaqueLibrary.attemptLoad("Linux", null, "/a:/b") { t, _ ->
+            handed += t
+            null
+        }
+        assertEquals(listOf("axiam_opaque_ffi"), handed)
+    }
+
+    // Review L3: JNA 5 hands Library.OPTION_OPEN_FLAGS to LoadLibraryExW on Windows (its default,
+    // LOAD_WITH_ALTERED_SEARCH_PATH, is replaced, not combined).
+    @Test
+    @DisplayName("on Windows the JNA options carry LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | DEFAULT_DIRS")
+    fun windowsOptionsCarryTheSearchFlags() {
+        assertEquals(0x1100, OpaqueLibrary.loadOptions("Windows 11")["open-flags"])
+        assertEquals(0x1100, OpaqueLibrary.loadOptions("Windows Server 2022")["open-flags"])
+        assertTrue(OpaqueLibrary.loadOptions("Linux").isEmpty())
+        assertTrue(OpaqueLibrary.loadOptions("Mac OS X").isEmpty())
+        // The key spelling must be JNA's own.
+        assertEquals(com.sun.jna.Library.OPTION_OPEN_FLAGS, OpaqueLibrary.OPTION_OPEN_FLAGS)
     }
 
     @ParameterizedTest
