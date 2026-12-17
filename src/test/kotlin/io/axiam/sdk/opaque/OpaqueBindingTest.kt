@@ -114,6 +114,87 @@ class OpaqueBindingTest {
     }
 
     // -----------------------------------------------------------------
+    // Which name the loader may hand to JNA (SB-31, audit lead N26)
+    //
+    // JNA's fallback for a base name is a leaf-name dlopen/LoadLibrary, and the
+    // JVM's default java.library.path on macOS and Windows includes ".". On
+    // those platforms the loader must hand JNA only an absolute override, or
+    // nothing. No CI runner of this repository is macOS or Windows, so os.name
+    // is injected.
+    // -----------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = ["Mac OS X", "Darwin", "Windows 11", "Windows Server 2022"])
+    @DisplayName("macOS and Windows have no base-name default")
+    fun noBaseNameDefaultOnMacOrWindows(osName: String) {
+        assertNull(OpaqueLibrary.libraryTarget(osName, null))
+        assertNull(OpaqueLibrary.libraryTarget(osName, " "))
+    }
+
+    @Test
+    @DisplayName("Linux keeps the base name, whose search never reads the working directory")
+    fun linuxKeepsTheBaseName() {
+        assertEquals("axiam_opaque_ffi", OpaqueLibrary.libraryTarget("Linux", null))
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = [
+            "Linux|/opt/axiam/libaxiam_opaque_ffi.so",
+            "Mac OS X|/opt/axiam/libaxiam_opaque_ffi.dylib",
+            "Windows 11|C:\\axiam\\axiam_opaque_ffi.dll",
+            "Windows 11|D:/axiam/axiam_opaque_ffi.dll",
+            "Windows 11|\\\\server\\share\\axiam_opaque_ffi.dll",
+        ],
+    )
+    @DisplayName("an absolute override is handed over as given")
+    fun absoluteOverrideIsUsed(osName: String, path: String) {
+        assertEquals(path, OpaqueLibrary.libraryTarget(osName, path))
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        value = [
+            "Linux|libaxiam_opaque_ffi.so",
+            "Linux|./libaxiam_opaque_ffi.so",
+            "Mac OS X|libaxiam_opaque_ffi.dylib",
+            "Mac OS X|lib/libaxiam_opaque_ffi.dylib",
+            "Windows 11|axiam_opaque_ffi.dll",
+            "Windows 11|.\\axiam_opaque_ffi.dll",
+            "Windows 11|C:axiam_opaque_ffi.dll",
+            "Windows 11|\\axiam\\axiam_opaque_ffi.dll",
+            "Windows 11|/axiam/axiam_opaque_ffi.dll",
+        ],
+    )
+    @DisplayName("a relative override is refused on every platform")
+    fun relativeOverrideIsRefused(osName: String, path: String) {
+        assertNull(OpaqueLibrary.libraryTarget(osName, path))
+    }
+
+    @Test
+    @DisplayName("the real loader refuses a relative override rather than resolving it against the cwd")
+    fun realLoaderRefusesARelativeOverride() {
+        resetOpaque()
+        System.setProperty(OpaqueLibrary.LIBRARY_PROPERTY, "./libaxiam_opaque_ffi.so")
+        try {
+            assertNull(OpaqueLibrary.load())
+        } finally {
+            System.clearProperty(OpaqueLibrary.LIBRARY_PROPERTY)
+            resetOpaque()
+        }
+    }
+
+    @Test
+    @DisplayName("the absent-library message asks for an absolute path")
+    fun absentMessageAsksForAnAbsolutePath() {
+        installAbsentOpaque()
+        val error = assertThrows<NetworkError> { OpaqueLibrary.require() }
+        assertTrue(error.message!!.contains("absolute"))
+    }
+
+    // -----------------------------------------------------------------
     // KsfParams -- absence preserved, bounds enforced (§23.4 rules 2-5)
     // -----------------------------------------------------------------
 

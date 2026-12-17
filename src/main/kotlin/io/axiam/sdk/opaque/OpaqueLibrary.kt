@@ -24,7 +24,7 @@ import io.axiam.sdk.errors.NetworkError
  */
 internal object OpaqueLibrary {
 
-    /** Overrides the search: an absolute path to the shared library. */
+    /** Overrides the search: an absolute path to the shared library. A relative one is refused. */
     const val LIBRARY_PROPERTY: String = "axiam.opaque.library"
 
     /** The environment-variable form of [LIBRARY_PROPERTY]. */
@@ -50,8 +50,8 @@ internal object OpaqueLibrary {
 
     private fun attemptLoad(): OpaqueNative? = try {
         val override = System.getProperty(LIBRARY_PROPERTY) ?: System.getenv(LIBRARY_ENV)
-        val target = if (override.isNullOrBlank()) LIBRARY_NAME else override
-        Native.load(target, OpaqueNative::class.java)
+        libraryTarget(System.getProperty("os.name").orEmpty(), override)
+            ?.let { Native.load(it, OpaqueNative::class.java) }
     } catch (_: NoClassDefFoundError) {
         // JNA itself is absent, which is the compileOnly case.
         null
@@ -66,6 +66,49 @@ internal object OpaqueLibrary {
     }
 
     /**
+     * The exact string handed to JNA's `Native.load`, or `null` when nothing
+     * may be loaded at all (SB-31, audit lead N26).
+     *
+     * The override ([LIBRARY_PROPERTY] or [LIBRARY_ENV]) wins when set, but
+     * only as an absolute path: a relative one resolves against the working
+     * directory, and is refused.
+     *
+     * Without it, Linux keeps the base name, which JNA expands and searches on
+     * `jna.library.path`, `java.library.path` and the system loader path, none
+     * of which includes the working directory there. macOS and Windows get no
+     * default at all: JNA's fallback for a base name is a leaf-name `dlopen` or
+     * `LoadLibrary`, and the JVM's default `java.library.path` on both includes
+     * `"."`, so the working directory could supply the library that later
+     * receives the password.
+     *
+     * @param osName the `os.name` system property, injectable for tests
+     * @param override the configured path, or `null` when unset
+     * @return the absolute override, the Linux base name, or `null`
+     */
+    internal fun libraryTarget(osName: String, override: String?): String? {
+        val windows = osName.startsWith("Windows")
+        if (!override.isNullOrBlank()) {
+            return override.takeIf { isAbsolute(it, windows) }
+        }
+        if (windows || osName.startsWith("Mac") || osName.startsWith("Darwin")) return null
+        return LIBRARY_NAME
+    }
+
+    /**
+     * Whether [path] is absolute, judged without touching the host. On Windows
+     * only a drive-qualified (`C:\...`, `C:/...`) or UNC (`\\server\share`) path
+     * counts.
+     */
+    private fun isAbsolute(path: String, windows: Boolean): Boolean =
+        if (!windows) {
+            path.startsWith("/")
+        } else {
+            WINDOWS_ABSOLUTE.containsMatchIn(path)
+        }
+
+    private val WINDOWS_ABSOLUTE = Regex("""^(?:[A-Za-z]:[\\/]|[\\/]{2})""")
+
+    /**
      * The library, or a refusal naming the artifact.
      *
      * Never an [io.axiam.sdk.errors.AuthError]: absent is a deployment fact,
@@ -75,8 +118,9 @@ internal object OpaqueLibrary {
     fun require(): OpaqueNative = load() ?: throw NetworkError(
         "OPAQUE is not available: the shared library `libaxiam_opaque_ffi` could not be " +
             "loaded. Download the asset for your platform from the axiam release page, then " +
-            "put it on java.library.path or set -D$LIBRARY_PROPERTY=/path/to/it (or the " +
-            "$LIBRARY_ENV environment variable). This SDK's `jna` dependency is compileOnly, " +
+            "set -D$LIBRARY_PROPERTY=/absolute/path/to/it (or the $LIBRARY_ENV environment " +
+            "variable); an absolute path is required on macOS and Windows, and on Linux " +
+            "java.library.path also works. This SDK's `jna` dependency is compileOnly, " +
             "so also check that net.java.dev.jna:jna is on the classpath.",
     )
 

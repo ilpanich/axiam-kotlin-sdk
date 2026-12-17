@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The OPAQUE library is never handed to JNA by bare or relative name on macOS or
+  Windows (SB-31, audit lead N26).** With no override set, the loader called
+  `Native.load("axiam_opaque_ffi")`, whose fallback is a leaf-name `dlopen` /
+  `LoadLibrary`, and the JVM's default `java.library.path` on both platforms includes
+  `.` — so the working directory could supply the image that later receives the
+  password. On macOS and Windows `-Daxiam.opaque.library` or `AXIAM_OPAQUE_LIBRARY` is
+  now required; without it OPAQUE reports unavailable. Linux keeps the base name.
+- **The override must be an absolute path** on every platform (on Windows,
+  drive-qualified or UNC). A relative value was resolved against the working
+  directory; it is now refused and OPAQUE reports unavailable.
+- **Upgrade note (macOS, Windows):** a library found only on `java.library.path` or
+  the system search is no longer loaded; set the property or variable to its absolute
+  path.
+
 ## [1.6.0] - 2026-12-16
 
 ### Changed

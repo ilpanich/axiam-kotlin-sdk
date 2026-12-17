@@ -41,8 +41,8 @@ import kotlinx.coroutines.runBlocking
  *
  * Illustrative and compile-checked against the public API; running it
  * end-to-end requires a reachable AXIAM server with OPAQUE enabled for the
- * tenant, and the shared library on `java.library.path` (or
- * `AXIAM_OPAQUE_LIBRARY` pointing at it).
+ * tenant, and `AXIAM_OPAQUE_LIBRARY` set to the shared library's absolute path
+ * (on Linux, `java.library.path` also works).
  *
  * Run (from the repo root):
  * ```

@@ -1609,12 +1609,20 @@ Two things are needed, and both are deliberately optional:
 
 2. **The shared library** — a Rust `cdylib` published as a per-platform asset on
    the [axiam release page](https://github.com/ilpanich/axiam/releases), not an
-   artifact on Maven Central. Put it on `java.library.path`, or point at it:
+   artifact on Maven Central. Point at it by **absolute** path:
 
    ```bash
    java -Daxiam.opaque.library=/opt/axiam/libaxiam_opaque_ffi.so ...
    # or: export AXIAM_OPAQUE_LIBRARY=/opt/axiam/libaxiam_opaque_ffi.so
    ```
+
+   A relative value is refused on every platform: it would resolve against the
+   working directory. On **macOS and Windows** the property or variable is
+   required — JNA's fallback for a bare name is a leaf-name `dlopen` /
+   `LoadLibrary`, and the JVM's default `java.library.path` there includes `.`,
+   so the SDK never hands JNA a bare name. On **Linux**, `java.library.path` (or
+   `jna.library.path`) also works, because no search there includes the working
+   directory.
 
 This SDK targets JVM 17, where the FFM API (`java.lang.foreign`) does not exist
 at all. Raising the target to 22 to avoid one optional dependency would be the
