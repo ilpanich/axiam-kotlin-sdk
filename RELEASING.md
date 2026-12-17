@@ -39,6 +39,12 @@ repository's settings:
    the workflow, a run that is not a release tag cut from `main` cannot reach
    the credential at all.
 
+The docs workflow (`docs.yml`) publishes to `gh-pages` under a separate `docs`
+environment, so a docs publish also waits on that environment: configure
+required reviewers, and set deployment branches and tags to "Selected" with tag
+`v*` and branch `main` (the branch only because `workflow_dispatch` from `main`
+is kept).
+
 ## Rotation
 
 A credential that cannot be scoped or given an expiry is replaced on a clock
