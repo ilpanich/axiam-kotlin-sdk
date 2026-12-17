@@ -123,21 +123,23 @@ class PostQuantumKexTest {
 
     @Test
     fun `the query agrees with what the running JDK can offer`() {
-        val runtime = PostQuantumTls.runtimeSupports(SSLContext.getInstance("TLS").apply { init(null, null, null) })
+        val runtime = PostQuantumTls.runtimeSupports(SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) })
         AxiamClient.builder("https://axiam.example", TestSupport.TENANT_ID).build().use { client ->
             assertEquals(PostQuantumKexAvailability(rest = runtime, amqp = runtime), client.postQuantumKexAvailable())
         }
     }
 
     @Test
-    fun `a base client that excludes TLS 1_3 is reported honestly and left unmodified`() {
+    fun `a base client that excludes TLS 1_3 cannot lower the floor and is left unmodified`() {
         val tls12Only = okhttp3.ConnectionSpec.Builder(okhttp3.ConnectionSpec.MODERN_TLS)
             .tlsVersions(okhttp3.TlsVersion.TLS_1_2)
             .build()
         val base = okhttp3.OkHttpClient.Builder().connectionSpecs(listOf(tls12Only)).build()
         val baseFactory = base.sslSocketFactory
+        val runtime = PostQuantumTls.runtimeSupports(SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) })
         AxiamClient.builder("https://axiam.example", TestSupport.TENANT_ID).httpClient(base).build().use { client ->
-            assertEquals(false, client.postQuantumKexAvailable().rest)
+            // §6.3 (contract 1.73): the SDK's TLS 1.3 spec replaces the base's, so the REST answer is the runtime's.
+            assertEquals(runtime, client.postQuantumKexAvailable().rest)
         }
         // The caller's own client keeps its own TLS stack (§6.2 rule 3).
         assertEquals(baseFactory, base.sslSocketFactory)
@@ -181,7 +183,7 @@ class PostQuantumKexTest {
 
     @Test
     fun `a runtime without the group leaves the context untouched`() {
-        val ctx = SSLContext.getInstance("TLS").apply { init(null, null, null) }
+        val ctx = SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) }
         assertEquals(ctx, PostQuantumTls.wrap(ctx, null))
         assertEquals(ctx, PostQuantumTls.wrap(ctx, FakeAccess(supported = arrayOf("x25519"))))
         assertEquals(false, PostQuantumTls.offers(ctx))
@@ -190,7 +192,7 @@ class PostQuantumKexTest {
     @Test
     fun `the wrapped context configures every socket and engine it creates, and delegates the rest`() {
         val access = FakeAccess(supported = arrayOf("X25519MLKEM768", "x25519", "secp256r1"))
-        val inner = SSLContext.getInstance("TLS").apply { init(null, null, null) }
+        val inner = SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) }
         val ctx = PostQuantumTls.wrap(inner, access)
         assertEquals(true, PostQuantumTls.offers(ctx))
         val expected = listOf("X25519MLKEM768", "x25519", "secp256r1")

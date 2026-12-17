@@ -75,7 +75,8 @@ class JwksVerifier private constructor(
     private val jwksUrl: URL,
     /**
      * The client's strict TLS stack (CONTRACT.md §6: the system trust store plus `customCa`, and the §6.1 identity
-     * when configured), applied to an `https` fetch. `null` keeps the JVM defaults.
+     * when configured), applied to an `https` fetch. `null` means the system trust store alone, still with the
+     * §6.3 TLS 1.3 floor ([TlsFactory.systemTrustSocketFactory]) rather than the JVM's default factory.
      */
     private val tlsSocketFactory: SSLSocketFactory?,
 ) {
@@ -516,9 +517,10 @@ class JwksVerifier private constructor(
                 setRequestProperty("Accept", "application/json")
                 if (etag != null) setRequestProperty("If-None-Match", etag)
                 // Only the socket factory is replaced: verification stays strict and the
-                // default hostname check of HttpsURLConnection is untouched.
-                if (this is HttpsURLConnection && tlsSocketFactory != null) {
-                    this.sslSocketFactory = tlsSocketFactory
+                // default hostname check of HttpsURLConnection is untouched. Either factory
+                // enforces the §6.3 TLS 1.3 floor.
+                if (this is HttpsURLConnection) {
+                    this.sslSocketFactory = tlsSocketFactory ?: TlsFactory.systemTrustSocketFactory
                 }
             }
             connRef.set(conn)
