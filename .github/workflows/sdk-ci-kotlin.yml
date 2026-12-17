@@ -185,8 +185,11 @@ jobs:
   #
   # Nothing leaves the runner: `publishToMavenLocal` writes to the runner's own
   # ~/.m2 and never touches the OSSRH Staging API, and this job holds no
-  # CENTRAL_TOKEN_* secret to reach it with. Job id and name are unchanged so that
-  # a required-status-check configured on them keeps working.
+  # CENTRAL_TOKEN_* secret to reach it with. The job id and the display name
+  # ("Sigstore bundle gate (H-1)") are unchanged on purpose: GitHub matches a
+  # required status check on the display name, so a rename would silently
+  # un-require the check. The name is historical; the job now asserts PGP
+  # signatures only, and no `.sigstore.json` file exists here to assert on.
   sigstore-sign-gate:
     name: Sigstore bundle gate (H-1)
     if: >-
@@ -250,7 +253,7 @@ jobs:
           for f in "${dir}"/*; do
             name="$(basename "${f}")"
             case "${name}" in
-              *.asc|*.sigstore.json|*.md5|*.sha1|*.sha256|*.sha512|maven-metadata-local.xml)
+              *.asc|*.md5|*.sha1|*.sha256|*.sha512|maven-metadata-local.xml)
                 continue ;;
             esac
             if [ ! -f "${dir}/${name}.asc" ]; then
@@ -258,21 +261,6 @@ jobs:
               missing=1
             fi
           done
-
-          # A signature of a signature: Central wants one signature per
-          # artifact, and the sigstore plugin strips these by default. If one
-          # appears, that default has stopped applying. Globbed rather than
-          # piped into `grep -q`: under `pipefail` an early-exiting grep
-          # SIGPIPEs its producer, and the pipeline then reports 141 whether or
-          # not anything matched.
-          shopt -s nullglob
-          stray=("${dir}"/*.sigstore.json.asc)
-          shopt -u nullglob
-          if [ "${#stray[@]}" -gt 0 ]; then
-            echo "::error::a .sigstore.json.asc was published — the sigstore plugin's .asc removal stopped working"
-            printf '%s\n' "${stray[@]}"
-            missing=1
-          fi
 
           [ "${missing}" -eq 0 ] || exit 1
           echo "OK: every publishable file has a .asc."
