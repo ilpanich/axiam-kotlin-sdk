@@ -285,6 +285,13 @@ class AxiamClient private constructor(
                     // never drop the jar or weaken verification.
                     .cookieJar(okhttp3.JavaNetCookieJar(cookieManager))
                     .sslSocketFactory(tls.sslContext.socketFactory, tls.trustManager)
+                    // §6.3: TLS 1.3 only, whatever the base client's specs said; a
+                    // base that refused cleartext (loopback dev only) keeps refusing it.
+                    .connectionSpecs(
+                        listOf(TLS_1_3_ONLY) +
+                            (b.overrideHttpClient?.connectionSpecs ?: listOf(okhttp3.ConnectionSpec.CLEARTEXT))
+                                .filterNot { it.isTls },
+                    )
                     .connectTimeout(b.connectTimeout)
                     .readTimeout(b.readTimeout)
                     .writeTimeout(b.writeTimeout)
@@ -3269,6 +3276,12 @@ class AxiamClient private constructor(
          * same-host request), which the server does not read.
          */
         const val ACTING_TENANT_HEADER: String = "X-Axiam-Tenant"
+
+        /** §6.3 (contract 1.73): the one TLS connection spec the REST client uses — TLS 1.3, no opt-out. */
+        internal val TLS_1_3_ONLY: okhttp3.ConnectionSpec =
+            okhttp3.ConnectionSpec.Builder(okhttp3.ConnectionSpec.MODERN_TLS)
+                .tlsVersions(okhttp3.TlsVersion.TLS_1_3)
+                .build()
 
         /**
          * §6.2: whether any TLS connection spec in [specs] can negotiate TLS 1.3 — the only

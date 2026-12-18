@@ -13,6 +13,8 @@ import java.util.Base64
 import javax.net.ssl.KeyManager
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -31,8 +33,24 @@ import javax.net.ssl.X509TrustManager
  *   [PostQuantumTls.wrap], so every connection it creates offers
  *   `X25519MLKEM768` first wherever the running JDK can — configured per
  *   connection, never through a JVM-wide property.
+ * - TLS 1.3 minimum (§6.3, contract 1.73): the context is a `TLSv1.3` one and
+ *   every socket and engine it creates enables [TLS_1_3] alone, so a peer
+ *   capped at TLS 1.2 fails the handshake. Set per connection, never through
+ *   a JVM-wide property, and there is no setting that lowers it.
  */
 object TlsFactory {
+
+    /** The only protocol version an SDK-built connection offers (§6.3). */
+    internal const val TLS_1_3: String = "TLSv1.3"
+
+    /**
+     * A socket factory with the system trust store and the §6.3 floor, for a
+     * fetch that has no client-configured TLS stack (the public `JwksVerifier`
+     * constructors). Built on first use; it changes no JVM-wide default.
+     */
+    internal val systemTrustSocketFactory: SSLSocketFactory by lazy {
+        build(null, null, null).sslContext.socketFactory
+    }
 
     /** The built socket factory plus the trust manager OkHttp needs alongside it. */
     class Tls(val sslContext: SSLContext, val trustManager: X509TrustManager) {
@@ -53,13 +71,24 @@ object TlsFactory {
         val trustManager = buildTrustManager(customCaPem)
         val keyManagers = buildKeyManagers(clientCertPem, clientKeyPem)
         val sslContext = try {
-            SSLContext.getInstance("TLS").apply {
+            SSLContext.getInstance(TLS_1_3).apply {
                 init(keyManagers, arrayOf<TrustManager>(trustManager), SecureRandom())
             }
         } catch (e: Exception) {
             throw NetworkError("failed to initialize TLS context: ${e.message}", e)
         }
-        return Tls(PostQuantumTls.wrap(sslContext), trustManager)
+        return Tls(PostQuantumTls.wrap(ConfiguringSslContext(sslContext, Tls13Only)), trustManager)
+    }
+
+    /**
+     * §6.3: TLS 1.3 is the only enabled protocol. A `TLSv1.3` [SSLContext]
+     * alone still enables TLS 1.2 on its client sockets, hence this per-connection step.
+     */
+    internal object Tls13Only : ConnectionConfigurer {
+        override fun configure(params: SSLParameters): SSLParameters {
+            params.protocols = arrayOf(TLS_1_3)
+            return params
+        }
     }
 
     private fun buildTrustManager(customCaPem: ByteArray?): X509TrustManager {

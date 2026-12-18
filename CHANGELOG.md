@@ -12,9 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: the docs workflow now publishes to `gh-pages` from a job under the `docs` environment, so required reviewers and a `v*` deployment-tag rule configured in repository settings gate the force-push (O-6).
 - Contract 1.72: re-vendored `CONTRACT.md`. §12.8 now binds the Go SDK's login glue; no new rule, no
   new operation.
+- Contract 1.73: re-vendored `CONTRACT.md`. §6.3 (TLS 1.3 minimum, see Security) is new; no new operation.
 
 ### Security
 
+- **Contract 1.73 — TLS 1.3 minimum (§6.3).** Every TLS connection the SDK builds — REST, the JWKS fetch
+  (the public `JwksVerifier` constructors included, which previously used the JVM's default HTTPS socket
+  factory), the §22 AMQP reactor transport and §6.1 mTLS — now enables TLS 1.3 only. The SDK's `SSLContext`
+  is a `TLSv1.3` context whose sockets and engines enable `TLSv1.3` alone, and the REST client's OkHttp
+  connection spec is TLS 1.3 only, replacing any TLS spec of a base client given to `Builder.httpClient(...)`.
+  A peer capped at TLS 1.2 now fails the handshake. Nothing process-wide is changed and there is no opt-out.
+  Fixes SonarQube `kotlin:S4423` (`SSLContext.getInstance("TLS")`).
 - **The OPAQUE library is never handed to JNA by bare or relative name on macOS or
   Windows (SB-31, audit lead N26).** With no override set, the loader called
   `Native.load("axiam_opaque_ffi")`, whose fallback is a leaf-name `dlopen` /

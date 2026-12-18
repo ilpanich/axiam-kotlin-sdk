@@ -31,13 +31,20 @@ Source: [ilpanich/axiam-kotlin-sdk](https://github.com/ilpanich/axiam-kotlin-sdk
 
 ## Contract conformance
 
-This SDK conforms to **contract 1.71**: CONTRACT.md §1–§7 including §6.2 (§1.1's `getUserInfo` and §1.1.1's
+This SDK conforms to **contract 1.73**: CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
 `validateToken`/`introspectToken` declined — gRPC-only, and this SDK ships no gRPC transport; see
 [Scope of this SDK (v1)](#scope-of-this-sdk-v1) below), §9–§13 and §12.7, §14, §15, §17, §19,
 §20, §21, §22, §23, §24, §25, §26, §27, §28 (including §6.1 mTLS), and §28.12, §29, §30, §31, §32,
 §33, §36 and §37, with §32.7 and §33.2 signed. Manifest pruning: not offered in any namespace (§27.10). §12 is implemented in full at its
 1.38 shape: all **thirteen** operations, including the four public "Sign in with X" entry points,
 as `suspend` functions on the same `AxiamClient`.
+
+**Contract 1.73 — TLS 1.3 minimum (§6.3, §34.17).** This SDK conforms to contract 1.73 §6.3: (a) every TLS
+connection it builds — REST, the JWKS fetch, the §22 AMQP reactor transport and every §6.1 mTLS connection — offers
+TLS 1.3 only, set on the SDK's own `SSLContext` per connection and never process-wide; (b) no API lowers the floor,
+and a peer capped at TLS 1.2 fails the handshake as a transport error; (d) tests show a local TLS 1.2-only server
+refused and a TLS 1.3 server accepted on each transport. See [TLS 1.3 minimum (§6.3)](#tls-13-minimum-63). No
+operation is added and no schema changes.
 
 **Contract 1.71 — ECDSA P-384 and P-521 keys (§34.15).** This SDK meets contract 1.71's §34.15. No operation is
 added. `KeyAlgorithm` gains `ECDSA_P384` (`"EcdsaP384"`) and `ECDSA_P521` (`"EcdsaP521"`), and is
@@ -504,8 +511,8 @@ handshake.
 network I/O. It is `true` only when the JDK implements the group, exposes `setNamedGroups`, neither
 `jdk.tls.namedGroups` nor `jdk.tls.disabledAlgorithms` excludes it, and TLS 1.3 is enabled. It reports on a
 caller-supplied client honestly: a base `OkHttpClient` given to `Builder.httpClient(...)` is never modified (the SDK
-derives its own client from it with `newBuilder()` and applies its own TLS stack), and if that base client's
-connection specs exclude TLS 1.3, `rest` is `false`. A caller who replaces the socket factory or SSL context of the
+derives its own client from it with `newBuilder()` and applies its own TLS stack and, since contract 1.73, its own
+TLS 1.3 connection spec, so a base client's specs cannot turn `rest` off). A caller who replaces the socket factory or SSL context of the
 `ConnectionFactory` that `reactorConnectionFactory` returns owns that replacement's key exchange. On Android, where
 the TLS provider is Conscrypt rather than the JDK's JSSE, the query is `false` unless that provider implements both.
 
@@ -516,6 +523,21 @@ the group; a RabbitMQ broker or reverse proxy in front of AXIAM negotiates whate
 **The negotiated group is not exposed.** JSSE has no public API that reports which named group a connection
 negotiated, so this SDK has no `negotiatedKeyExchangeGroup` (§6.2 rule 5 is a SHOULD). To see it, run the JVM with
 `-Djavax.net.debug=ssl:handshake` in a diagnostic session.
+
+### TLS 1.3 minimum (§6.3)
+
+Conforms to contract **1.73 §6.3**. Every TLS connection this SDK opens itself enables **TLS 1.3 only**: the REST
+client (OkHttp), the JWKS fetch (including the public `JwksVerifier` constructors, which use the system trust
+store), the §22 AMQP reactor transport, and every §6.1 mTLS connection. A server, proxy or broker that offers only
+TLS 1.2 or older fails the handshake, surfaced as the usual transport error (`IOException` / `NetworkError`).
+
+The floor is set on the SDK's own `SSLContext` (a `TLSv1.3` context whose every socket and SSL engine enables
+`TLSv1.3` alone) and on the REST client's OkHttp connection spec; no JVM-wide property or default is touched.
+There is no opt-out: a base `OkHttpClient` given to `Builder.httpClient(...)` cannot lower it, since the SDK
+replaces that client's TLS connection specs with its own (cleartext, allowed only for a loopback `baseUrl`, keeps
+whatever the base client said). A caller who replaces the socket factory or SSL context of the `ConnectionFactory`
+that `reactorConnectionFactory` returns, or supplies its own `ReactorTransport` (§22.11), owns that transport's
+floor: **floor enforced by the caller**.
 
 ### Device login (§6.1 rules 6–10, contract 1.51)
 
