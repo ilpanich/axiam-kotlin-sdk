@@ -840,6 +840,42 @@ internal class OidcSupport(
     // -- 8. ssoStart ---------------------------------------------------------------
 
     /**
+     * The JSON body shared by [ssoStart] and [ssoStartOauth2]: the tenant and
+     * org forms resolved from the arguments or the client's construction
+     * context (§5.1). Throws [AuthError] client-side, with no wire call, when
+     * organization context cannot be resolved.
+     */
+    private fun ssoStartBody(
+        operation: String,
+        federationConfigId: String,
+        redirectUri: String,
+        paramTenantId: String?,
+        paramTenantSlug: String?,
+        paramOrgId: String?,
+        paramOrgSlug: String?,
+    ): JsonObject {
+        val tenantIsUuid = UUID_RE.matches(configuredTenantId)
+        val tenantId = paramTenantId ?: configuredTenantId.takeIf { tenantIsUuid }
+        val tenantSlug = paramTenantSlug ?: configuredTenantId.takeUnless { tenantIsUuid }
+        val orgId = paramOrgId ?: session.configuredOrgId()?.toString()
+        val orgSlug = paramOrgSlug ?: session.configuredOrgSlug()
+
+        if (orgId == null && orgSlug == null) {
+            throw AuthError(
+                "$operation requires organization context: pass orgId or orgSlug, or construct the " +
+                    "client with one (CONTRACT.md §5.1).",
+            )
+        }
+
+        return buildJsonObject {
+            put("federation_config_id", federationConfigId)
+            put("redirect_uri", redirectUri)
+            if (tenantId != null) put("tenant_id", tenantId) else put("tenant_slug", tenantSlug)
+            if (orgId != null) put("org_id", orgId) else put("org_slug", orgSlug)
+        }
+    }
+
+    /**
      * `POST /api/v1/auth/federation/oidc/start` (§12.1) — step 1 of
      * first-time SSO against an UPSTREAM IdP. No JWT required.
      *
@@ -858,25 +894,10 @@ internal class OidcSupport(
      *   always resolves.)
      */
     suspend fun ssoStart(params: SsoStartParams): SsoStartResult {
-        val tenantIsUuid = UUID_RE.matches(configuredTenantId)
-        val tenantId = params.tenantId ?: configuredTenantId.takeIf { tenantIsUuid }
-        val tenantSlug = params.tenantSlug ?: configuredTenantId.takeUnless { tenantIsUuid }
-        val orgId = params.orgId ?: session.configuredOrgId()?.toString()
-        val orgSlug = params.orgSlug ?: session.configuredOrgSlug()
-
-        if (orgId == null && orgSlug == null) {
-            throw AuthError(
-                "ssoStart requires organization context: pass orgId or orgSlug, or construct the " +
-                    "client with one (CONTRACT.md §5.1).",
-            )
-        }
-
-        val body = buildJsonObject {
-            put("federation_config_id", params.federationConfigId)
-            put("redirect_uri", params.redirectUri)
-            if (tenantId != null) put("tenant_id", tenantId) else put("tenant_slug", tenantSlug)
-            if (orgId != null) put("org_id", orgId) else put("org_slug", orgSlug)
-        }
+        val body = ssoStartBody(
+            "ssoStart", params.federationConfigId, params.redirectUri,
+            params.tenantId, params.tenantSlug, params.orgId, params.orgSlug,
+        )
         val response = postJsonAbsolute(baseUrl + SSO_START_PATH, body)
         response.use {
             // §12 port addendum item 12: the federation error body shape is
@@ -1005,25 +1026,10 @@ internal class OidcSupport(
      * as distinct from the [AuthError] a `401` gets. It is not retried.
      */
     suspend fun ssoStartOauth2(params: SsoStartOauth2Params): SsoStartResult {
-        val tenantIsUuid = UUID_RE.matches(configuredTenantId)
-        val tenantId = params.tenantId ?: configuredTenantId.takeIf { tenantIsUuid }
-        val tenantSlug = params.tenantSlug ?: configuredTenantId.takeUnless { tenantIsUuid }
-        val orgId = params.orgId ?: session.configuredOrgId()?.toString()
-        val orgSlug = params.orgSlug ?: session.configuredOrgSlug()
-
-        if (orgId == null && orgSlug == null) {
-            throw AuthError(
-                "ssoStartOauth2 requires organization context: pass orgId or orgSlug, or construct " +
-                    "the client with one (CONTRACT.md §5.1).",
-            )
-        }
-
-        val body = buildJsonObject {
-            put("federation_config_id", params.federationConfigId)
-            put("redirect_uri", params.redirectUri)
-            if (tenantId != null) put("tenant_id", tenantId) else put("tenant_slug", tenantSlug)
-            if (orgId != null) put("org_id", orgId) else put("org_slug", orgSlug)
-        }
+        val body = ssoStartBody(
+            "ssoStartOauth2", params.federationConfigId, params.redirectUri,
+            params.tenantId, params.tenantSlug, params.orgId, params.orgSlug,
+        )
         val response = postJsonAbsolute(baseUrl + SSO_OAUTH2_START_PATH, body)
         response.use {
             // The federation endpoints document no error schema — fall through
