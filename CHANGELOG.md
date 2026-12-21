@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-21
+
 ### Added
 
 - **Contract 1.74 — §38, linking a sign-in provider to the signed-in account.** `listMyProviderLinks()`,
@@ -31,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generator: `scripts/gen_management.py` gains `STEP_UP_BODY_OPS`, the per-operation override for the registry's
   `untyped` step-up body, which the generic path dropped (the two MFA operations would otherwise have sent no body).
 
+- Implement contract 1.74 — provider linking, lock reports, role sources, step-up
+
 ### Changed (source-breaking)
 
 - **`users().listRoles(...)` returns `List<UserRoleAssignment>`** instead of `List<RoleAssignment>` (contract 1.74,
@@ -54,6 +58,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused for account status is one `401` "invalid credentials" (§34.18 (h)); the UMA `claim_token` must be a
   live user session token and the RPT is no REST credential (§20.4); token exchange re-checks subject and actor
   liveness (§15.3).
+
+- Share ssoStart request body builder
+
+- Leave generated code out of duplication detection
+
+- Publish docs only from v* release tags
+
+- Import coverage into SonarQube analysis
+
+- Add SonarQube Cloud analysis with secretless (OIDC) authentication
+
+- Publish docs under the protected docs environment (O-6)
+
+- re-sync CONTRACT.md to 1.72 (SB-05)
+
+- The PR signing gate checks PGP only (O-4, SB-26 follow-up)
+
+### Fixed
+
+- Enforce a TLS 1.3 minimum on every SDK-built connection (contract 1.73, §6.3)
+
+- Gate the docs publish on main (O-1, SB-23 follow-up)
+
+- wave-7 review follow-ups (SB-31, N26/N27)
+
+- Load the OPAQUE library by absolute path (SB-31, N26/N27)
+
+- Pin attestation verification to the release workflow and tag (SB-26 review, N11)
+
+- Exact signer identity; no keyless signing on pull requests (SB-26, N11)
+
+- Resolve origin/main unambiguously in the tag-on-main gate (SB-23, N9)
 
 ### Security
 
