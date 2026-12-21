@@ -46,6 +46,7 @@ abstract class ManagementTestBase {
         private val status: Int,
         private val bodies: List<String>,
         private val dropConnection: Boolean = false,
+        private val responseHeaders: List<Pair<String, String>> = emptyList(),
     ) {
         /** A route answering every request with [body]. */
         constructor(status: Int, body: String) : this(status, listOf(body))
@@ -67,6 +68,7 @@ abstract class ManagementTestBase {
             // The n-th request gets the n-th body; the last one repeats.
             val body = bodies[(requests.size - 1).coerceIn(0, bodies.size - 1)]
             val response = MockResponse().setResponseCode(status)
+            for ((name, value) in responseHeaders) response.addHeader(name, value)
             if (body.isNotEmpty()) {
                 response.setHeader("Content-Type", "application/json").setBody(body)
             }
@@ -169,6 +171,28 @@ abstract class ManagementTestBase {
      */
     protected fun mount(method: String, path: String, status: Int, body: String): Route {
         val route = Route(status, body)
+        routes["$method $path"] = route
+        return route
+    }
+
+    /**
+     * As [mount], with extra response headers (a `Set-Cookie`, a `Retry-After`).
+     *
+     * @param method the HTTP method to match
+     * @param path the exact path to match
+     * @param status the status to answer with
+     * @param body the body to answer with, or empty for none
+     * @param headers response headers to add, in order
+     * @return the mounted route, for assertions
+     */
+    protected fun mount(
+        method: String,
+        path: String,
+        status: Int,
+        body: String,
+        headers: List<Pair<String, String>>,
+    ): Route {
+        val route = Route(status, listOf(body), responseHeaders = headers)
         routes["$method $path"] = route
         return route
     }

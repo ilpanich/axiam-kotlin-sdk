@@ -17,6 +17,13 @@ object Redaction {
         prefix + java.util.UUID.randomUUID().toString().replace("-", "") +
             java.util.UUID.randomUUID().toString().replace("-", "").take(11)
 
+    /** A fresh run-time secret of 48 random hex characters and nothing else. */
+    fun randomHex(): String {
+        val bytes = ByteArray(24)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
     /**
      * Asserts that no 8-character substring of [secret] appears in [haystack].
      *

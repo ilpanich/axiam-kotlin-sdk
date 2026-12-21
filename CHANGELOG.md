@@ -7,12 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Contract 1.74 — §38, linking a sign-in provider to the signed-in account.** `listMyProviderLinks()`,
+  `startProviderLink(...)`, `completeProviderLink(...)`, `unlinkProvider(...)` (browser link, row 1) and
+  `linkProviderIdToken(...)` (native ID-token link, row 3, with a `ProviderNonce` overload) on `AxiamClient`, with
+  the `account.LinkedProvider`, `LinkableProvider`, `MyProviderLinks`, `ProviderLinkStart` and
+  `ProviderLinkResult` types. Console sign-in only (rule 9): refused locally when the client holds no `login()`
+  session or holds an adopted device token. One cookie jar from start to completion; no retry or refresh on any
+  status; `current_password`, `invitation_token`, `id_token`, `nonce` and `code` are `Sensitive<String>`.
+- **Contract 1.74 — four `users` operations** (registry 206 operations): `listLockReports` / `listLockReportsAll`,
+  `getLockReport`, `resolveLockReport` and `inviteProviderLink`, with the `AccountLockReport`,
+  `AccountLockReportStatus`, `UnlockOutcome`, `UnlockRequest`, `UnlockResponse`,
+  `CreateFederationLinkInvitationRequest` and `FederationLinkInvitationResponse` models (open enumerations).
+- **Own-account step-up (§5.2 rule 4).** `UpdateUserRequest.currentPassword` and
+  `OidcAuthorizeRequest.currentPassword` (`Sensitive<String>`); new overloads `users().deleteMfaMethod(userId,
+  methodId, currentPassword)` and `users().resetMfa(userId, currentPassword)`, which send
+  `{"current_password": …}` when a password is given and no body and no `Content-Type` otherwise;
+  `mfaConfirm(totpCode, currentPassword)` and `webauthnRegisterFinish(stateToken, credentialName, response,
+  currentPassword)`. Every pre-1.74 signature is kept as its own overload (binary compatible).
+- `OidcAuthorizeResponse.state` (the server's state, to pass to `oidcCallback`) and
+  `OidcCallbackResponse.externalAccount`.
+- Generator: `scripts/gen_management.py` gains `STEP_UP_BODY_OPS`, the per-operation override for the registry's
+  `untyped` step-up body, which the generic path dropped (the two MFA operations would otherwise have sent no body).
+
+### Changed (source-breaking)
+
+- **`users().listRoles(...)` returns `List<UserRoleAssignment>`** instead of `List<RoleAssignment>` (contract 1.74,
+  §27.16 (a)). `UserRoleAssignment` carries every `RoleAssignment` member plus `source` (`UserRoleSource`, open:
+  `DIRECT`, `GROUP`, `UNKNOWN`), `groupId` and `groupName`. Code that names the element type must change it.
+- **`OidcAuthorizeRequest.state` is now optional** (`String? = null`) and ignored by the server, which generates the
+  state and returns it; a positional constructor call shifts, because `currentPassword` was added.
+- `OidcAuthorizeResponse` and `OidcCallbackResponse` gain required constructor parameters (`state`,
+  `externalAccount`), which breaks code that constructs them (tests and fakes).
+
 ### Changed
 
 - CI: the docs workflow now publishes to `gh-pages` from a job under the `docs` environment, so required reviewers and a `v*` deployment-tag rule configured in repository settings gate the force-push (O-6).
 - Contract 1.72: re-vendored `CONTRACT.md`. §12.8 now binds the Go SDK's login glue; no new rule, no
   new operation.
 - Contract 1.73: re-vendored `CONTRACT.md`. §6.3 (TLS 1.3 minimum, see Security) is new; no new operation.
+- Contract 1.74: re-vendored `CONTRACT.md`, `openapi.json` and `management-registry.json` (spec digest
+  `sha256:95142398…a785`; `proto/` unchanged) and regenerated the §27 layer. Behaviour the server now has and the
+  SDK only documents: `users.update` / `users.unlock` answer `409` for an account with an open lock report or a
+  tombstone; `federation.update_config` answers `400` for a moved endpoint without `client_secret`; a sign-in
+  refused for account status is one `401` "invalid credentials" (§34.18 (h)); the UMA `claim_token` must be a
+  live user session token and the RPT is no REST credential (§20.4); token exchange re-checks subject and actor
+  liveness (§15.3).
 
 ### Security
 

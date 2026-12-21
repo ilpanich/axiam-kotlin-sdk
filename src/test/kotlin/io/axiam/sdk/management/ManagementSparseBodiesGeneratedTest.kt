@@ -1207,6 +1207,10 @@ class ManagementSparseBodiesGeneratedTest {
     @Test
     fun `updateUserRequest sends only what was set`() {
         assertKeys(
+            UpdateUserRequest(currentPassword = Sensitive.of("example")),
+            UpdateUserRequest.serializer(), "current_password",
+        )
+        assertKeys(
             UpdateUserRequest(email = "example"),
             UpdateUserRequest.serializer(), "email",
         )
@@ -1224,13 +1228,14 @@ class ManagementSparseBodiesGeneratedTest {
         )
         assertKeys(
             UpdateUserRequest(
+                currentPassword = Sensitive.of("example"),
                 email = "example",
                 metadata = kotlinx.serialization.json.JsonObject(emptyMap()),
                 status = UserStatus.ACTIVE,
                 username = "example",
             ),
             UpdateUserRequest.serializer(),
-            "email", "metadata", "status", "username",
+            "current_password", "email", "metadata", "status", "username",
         )
         assertKeys(UpdateUserRequest(), UpdateUserRequest.serializer())
     }

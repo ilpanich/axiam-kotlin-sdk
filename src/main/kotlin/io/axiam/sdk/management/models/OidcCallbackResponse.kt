@@ -11,12 +11,16 @@ import kotlinx.serialization.Serializable
 /**
  * The OidcCallbackResponse schema from the server's OpenAPI document.
  *
+ * @property externalAccount The provider account that was linked, as its owner can recognise
+ *     it: the email the provider reported, or its subject masked to the last four characters
+ *     (U-bundle review M2).
  * @property federationLinkId the server's federation_link_id field
  * @property newlyProvisioned the server's newly_provisioned field
- * @property userId the server's user_id field
+ * @property userId The caller, to whose account the identity is linked (U-2b).
  */
 @Serializable
 data class OidcCallbackResponse(
+    @SerialName("external_account") val externalAccount: String,
     @SerialName("federation_link_id") val federationLinkId: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("newly_provisioned") val newlyProvisioned: Boolean,
     @SerialName("user_id") val userId: @Serializable(with = UuidSerializer::class) UUID,

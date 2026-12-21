@@ -237,6 +237,15 @@ PRECHECKS: dict[str, str] = {
     "saml.parse_sp_metadata": "parseSpMetadataExactlyOne",
 }
 
+# Operations whose registry body is `untyped` (the spec's nullable
+# `StepUpRequest`) and which therefore get no `body` parameter from the generic
+# path: CONTRACT §27.16 (d) and §5.2 rule 4. Each takes an OPTIONAL
+# `currentPassword` (`Sensitive<String>`) and sends exactly
+# `{"current_password": "..."}` when it is given and NO body (and so no
+# `Content-Type`) when it is not -- the caller's own account needs the step-up,
+# an administrator acting on another user sends nothing.
+STEP_UP_BODY_OPS: set[str] = {"users.delete_mfa_method", "users.reset_mfa"}
+
 # The body the generated surface test sends to an operation with a PRECHECK —
 # the minimal body every other case uses would be refused locally.
 PRECHECK_TEST_BODIES: dict[str, str] = {
@@ -1434,6 +1443,15 @@ def operation_params(namespace: str, opname: str, op: dict[str, Any]) -> list[di
             "wire": "",
             "doc": "the request body",
         })
+    if f"{namespace}.{opname}" in STEP_UP_BODY_OPS:
+        params.append({
+            "name": "currentPassword",
+            "type": "Sensitive<String>?",
+            "wire": "",
+            "doc": ("the caller's current password, required by the server when the caller "
+                    "acts on their OWN account (§5.2 rule 4, §27.16 (d)); null sends no body "
+                    "at all, as an administrator acting on another user does"),
+        })
     _, other = split_query(op)
     required_query = {q["name"]: q for q in op["query_params"] if q.get("required")}
     for query in other:
@@ -1574,6 +1592,9 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         lines.append(f'        val payload = ManagementSupport.encodeBody('
                      f'"{canonical}", {pascal(schema)}.serializer(), body)')
         body_arg = ", body = payload"
+    if canonical in STEP_UP_BODY_OPS:
+        lines.append("        val payload = currentPassword?.let { ManagementSupport.stepUpBody(it) }")
+        body_arg = ", body = payload, untypedWhenEmpty = true"
 
     query_arg = ", query = query" if (other or op["paginated"]) else ""
     lines.append(("        transport.send(" if shape == "unit" else "        val node = transport.send("))
@@ -1596,6 +1617,20 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
                      f'"{canonical}", {ret}.serializer(), node)')
     lines.append("    }")
 
+    if canonical in STEP_UP_BODY_OPS:
+        # The pre-1.74 signature, kept as its own overload rather than as a
+        # default argument: a default argument changes the JVM method, and a
+        # jar compiled against the old one would stop linking.
+        lead = [p for p in params if p["name"] != "currentPassword"]
+        sig = ", ".join(f"{p['name']}: {p['type']}" for p in lead)
+        call = ", ".join([p["name"] for p in lead] + ["null"])
+        lines.append("")
+        lines.extend(kdoc(
+            f"[{prop(opname)}] with no step-up body: an administrator acting on another "
+            "user, or a caller whose server predates contract 1.74. On the caller's OWN "
+            "account the server answers `400` without one (§5.2 rule 4).",
+            "    ", [f"@param {p['name'].strip('`')} {p['doc']}" for p in lead]))
+        lines.append(f"    suspend fun {prop(opname)}({sig}): {ret} = {prop(opname)}({call})")
     if op["paginated"]:
         lead = [p for p in params if p["name"] != "page"]
         sig = ", ".join(f"{p['name']}: {p['type']}" for p in lead)
@@ -1665,6 +1700,8 @@ def emit_namespace(namespace: str, nsdef: dict[str, Any]) -> str:
     rendered = "\n".join(lines)
     body = [BANNER.rstrip("\n"), f"package {API_PACKAGE}", ""]
     imports = {"io.axiam.sdk.internal.ManagementTransport"}
+    if "Sensitive<" in rendered:
+        imports.add("io.axiam.sdk.Sensitive")
     if "UUID" in rendered:
         imports.add("java.util.UUID")
     # Derived by intersecting the capitalised words in the CODE with the set of

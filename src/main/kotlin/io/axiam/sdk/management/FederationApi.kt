@@ -157,6 +157,11 @@ class FederationApi internal constructor(
     }
 
     /**
+     * An administrator's unlink. It keeps no last-way-in rule — an administrator may remove an
+     * account's only sign-in method, for instance to cut off a compromised provider account — and
+     * its audit row (`federation.identity_unlinked`, `by_administrator: true`) records that the
+     * rule was not applied (U-bundle review L3).
+     *
      * Issues `DELETE /api/v1/federation-links/{id}`.
      *
      * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
@@ -175,12 +180,19 @@ class FederationApi internal constructor(
     }
 
     /**
-     * Builds the authorization URL for the external OIDC provider. The caller is responsible for
-     * generating and storing `state` and `nonce` values for CSRF and replay protection.
-     * TODO(T19.9): This endpoint currently requires authentication, making it usable only for
-     * account-linking (already-authenticated users). Add separate unauthenticated federation login
-     * endpoints that complete the external flow and return access/refresh tokens for first-time
-     * login.
+     * Start linking an OIDC provider to the **caller's own** account (U-2b). The older,
+     * application-driven half of the browser link flow; the console uses `POST
+     * /api/v1/users/me/federation-links/start`. Both write the same single-use link row naming the
+     * signed-in caller, and the matching callback links the provider identity to that caller and
+     * nobody else. Requires the caller's `current_password` (step-up), like every change to how an
+     * account is signed into. Takes a console sign-in only: a token AXIAM minted for an OAuth2
+     * client is refused with `403` (U-bundle review H1), as on `/users/me/federation-links&#47;*`.
+     * The step-up is the link step-up (a directory account binds to its directory; an account
+     * without a password of its own is refused with `403`). `redirect_uri` must be on an origin
+     * this deployment's console is served from. `state` in the body is ignored: the server
+     * generates one and returns it (U-bundle review L4); `nonce` is ignored — a server nonce is
+     * generated and kept server-side (SECHRD-07). A PKCE pair is always added, and the provider is
+     * asked to authenticate the user again.
      *
      * Issues `POST /api/v1/federation/oidc/authorize`.
      *
@@ -203,9 +215,12 @@ class FederationApi internal constructor(
     }
 
     /**
-     * Handles the callback from the external OIDC provider after user authentication. Exchanges
-     * the authorization code for tokens, validates the ID token, and provisions or links the local
-     * user.
+     * Finish linking a provider to the **caller's own** account (U-2b). The `state` must name a
+     * link row started by the signed-in caller through `oidc/authorize` (or the console's start),
+     * for `config_id`. The identity the provider returns is linked to the caller: `409` if it is
+     * linked to another account, success without a write if it is already the caller's. Nothing is
+     * provisioned and no session is issued. `redirect_uri` and `nonce` in the body are ignored;
+     * the stored values are used.
      *
      * Issues `POST /api/v1/federation/oidc/callback`.
      *
