@@ -9,9 +9,12 @@ import kotlinx.serialization.Serializable
 /**
  * The OidcAuthorizeResponse schema from the server's OpenAPI document.
  *
+ * @property state The `state` the server generated and put in `url` (U-bundle review L4). The
+ *     provider returns it; pass it to `oidc/callback`.
  * @property url The full authorization URL to redirect the user to.
  */
 @Serializable
 data class OidcAuthorizeResponse(
+    @SerialName("state") val state: String,
     @SerialName("url") val url: String,
 )

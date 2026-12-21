@@ -67,6 +67,11 @@ class ManagementTransport internal constructor(
      * @param path the substituted path actually requested
      * @param query query parameters; a `null` value is omitted rather than sent empty
      * @param body the already-encoded JSON request body, or `null` for none
+     * @param untypedWhenEmpty when [body] is `null`, send an empty body that declares NO
+     *     `Content-Type` instead of the empty JSON one every other bodiless write carries.
+     *     For an operation whose body is optional on the wire (the `untyped` step-up body
+     *     of `users.delete_mfa_method` / `users.reset_mfa`, CONTRACT §27.16 (d)): an empty
+     *     body labelled `application/json` is a malformed JSON body there, not an absent one.
      * @return the parsed response body, or `null` for a 204 or an empty body
      */
     suspend fun send(
@@ -76,6 +81,7 @@ class ManagementTransport internal constructor(
         path: String,
         query: Map<String, String?> = emptyMap(),
         body: String? = null,
+        untypedWhenEmpty: Boolean = false,
     ): JsonElement? {
         ensureOpen()
         requireSession(operation)
@@ -86,7 +92,7 @@ class ManagementTransport internal constructor(
         // certificates; directory.update (the surface's first PATCH) is a write
         // like any other.
         if (method != "GET") {
-            return attempt(operation, method, pathTemplate, path, query, body, 1)
+            return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty)
         }
         return Retry.withRetry(
             operation = operation,
@@ -95,7 +101,7 @@ class ManagementTransport internal constructor(
             // A rejected body is not a transient fault: the same bytes earn the
             // same refusal, three times as slowly.
             retryable = { it !is ValidationError },
-        ) { n -> attempt(operation, method, pathTemplate, path, query, body, n) }
+        ) { n -> attempt(operation, method, pathTemplate, path, query, body, n, untypedWhenEmpty) }
     }
 
     /**
@@ -128,6 +134,7 @@ class ManagementTransport internal constructor(
         query: Map<String, String?>,
         body: String?,
         attemptNumber: Int,
+        untypedWhenEmpty: Boolean,
     ): JsonElement? {
         val url = (baseUrl + path).toHttpUrlOrNull()?.newBuilder()
             ?: throw NetworkError("$operation: could not build a URL for $path")
@@ -156,6 +163,7 @@ class ManagementTransport internal constructor(
         when {
             method == "GET" -> request.method(method, null)
             payload != null -> request.method(method, OneShotBody(payload))
+            untypedWhenEmpty -> request.method(method, OneShotBody(EMPTY_BODY.toRequestBody(null)))
             else -> request.method(method, OneShotBody(EMPTY_BODY.toRequestBody(JSON_MEDIA)))
         }
 

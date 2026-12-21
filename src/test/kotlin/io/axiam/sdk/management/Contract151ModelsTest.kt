@@ -5,7 +5,7 @@ import io.axiam.sdk.management.models.AssignRoleToUserRequest
 import io.axiam.sdk.management.models.CertificateType
 import io.axiam.sdk.management.models.CreateCertificateRequest
 import io.axiam.sdk.management.models.KeyAlgorithm
-import io.axiam.sdk.management.models.RoleAssignment
+import io.axiam.sdk.management.models.UserRoleAssignment
 import io.axiam.sdk.management.models.SignCertificateCsrRequest
 import io.axiam.sdk.management.models.SubjectAltName
 import io.axiam.sdk.management.models.inherits
@@ -246,7 +246,7 @@ class Contract151ModelsTest : ManagementTestBase() {
     fun `a subject-side assignment reads absent as inheriting`() = runTest {
         fun role(extra: String) = """{${extra}"role": {"created_at": "2026-09-24T00:00:00Z",
             "description": "d", "id": "${UUID.randomUUID()}", "is_global": false, "name": "r",
-            "tenant_id": "$TENANT_ID", "updated_at": "2026-09-24T00:00:00Z"}}"""
+            "tenant_id": "$TENANT_ID", "updated_at": "2026-09-24T00:00:00Z"}, "source": "direct"}"""
 
         mount(
             "GET", "/api/v1/users/$EXAMPLE_ID/roles", 200,
@@ -255,6 +255,6 @@ class Contract151ModelsTest : ManagementTestBase() {
 
         val rows = client.users.listRoles(EXAMPLE_ID)
         assertEquals(null, rows[0].inherit, "the wire value is not invented")
-        assertEquals(listOf(true, true, false), rows.map(RoleAssignment::inherits))
+        assertEquals(listOf(true, true, false), rows.map(UserRoleAssignment::inherits))
     }
 }

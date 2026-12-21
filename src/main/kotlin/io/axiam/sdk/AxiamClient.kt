@@ -51,6 +51,10 @@ import io.axiam.sdk.opaque.KsfParams
 import io.axiam.sdk.opaque.Opaque
 import io.axiam.sdk.opaque.OpaqueEnrollment
 import io.axiam.sdk.account.MfaEnrollment
+import io.axiam.sdk.account.MyProviderLinks
+import io.axiam.sdk.account.ProviderLinkResult
+import io.axiam.sdk.account.ProviderLinkStart
+import io.axiam.sdk.account.ProviderLinkSupport
 import io.axiam.sdk.account.PasswordResetConfirmation
 import io.axiam.sdk.account.PasswordResetContext
 import io.axiam.sdk.account.PasswordResetRequest
@@ -144,6 +148,11 @@ class AxiamClient private constructor(
     private val jwksVerifier: JwksVerifier get() = core.jwksVerifier
     private val session: SessionState get() = core.session
     private val oidcSupport: OidcSupport get() = core.oidcSupport
+
+    /** §38: per handle, because the acting tenant is ([actingTenant]); stateless otherwise. */
+    private val providerLinks: ProviderLinkSupport by lazy {
+        ProviderLinkSupport(httpClient, baseUrl, session, actingTenant)
+    }
     private val presentsClientCertificate: Boolean get() = core.presentsClientCertificate
 
     /**
@@ -2178,15 +2187,36 @@ class AxiamClient private constructor(
         stateToken: Sensitive<String>,
         credentialName: String,
         response: String,
+    ): WebauthnCredential = webauthnRegisterFinish(stateToken, credentialName, response, null)
+
+    /**
+     * [webauthnRegisterFinish] with the own-account step-up (CONTRACT.md §24.1, §5.2 rule 4,
+     * contract 1.74): the server requires the caller's current password for **every** factor
+     * once the account has a confirmed one — a passkey signs in on its own, so a session
+     * alone must not plant one.
+     *
+     * [currentPassword] is sent as `current_password` when given and omitted when `null`
+     * (the account's first factor, or a directory-held password). Never logged, cached or
+     * replayed; a wrong one is `401` ([AuthError]) and counts toward the tenant's lockout,
+     * so the request is not re-sent after it.
+     */
+    suspend fun webauthnRegisterFinish(
+        stateToken: Sensitive<String>,
+        credentialName: String,
+        response: String,
+        currentPassword: Sensitive<String>?,
     ): WebauthnCredential {
         ensureOpen()
         requireWebauthnSession("webauthnRegisterFinish")
 
+        val extra = LinkedHashMap<String, String>()
+        extra["credential_name"] = credentialName
+        currentPassword?.let { extra["current_password"] = it.expose() }
         val body = webauthnFinishBody(
             stateToken,
             response,
             "webauthnRegisterFinish",
-            extraFields = mapOf("credential_name" to credentialName),
+            extraFields = extra,
         )
         postRawJson(WEBAUTHN_REGISTER_FINISH_PATH, body).use { http ->
             if (http.code != 200 && http.code != 201) {
@@ -2543,10 +2573,29 @@ class AxiamClient private constructor(
     /**
      * `POST /api/v1/auth/mfa/confirm` (CONTRACT.md §25.1) — activate the factor
      * [mfaEnroll] offered. Returns whether MFA is now enabled.
+     *
+     * Sends no `current_password`: right for the account's **first** factor (or an
+     * account whose password a directory holds). Once the account has a confirmed factor
+     * the server answers `400 validation_error` without one (contract 1.74, §5.2 rule 4) —
+     * use the two-argument overload.
      */
-    suspend fun mfaConfirm(totpCode: String): Boolean {
+    suspend fun mfaConfirm(totpCode: String): Boolean = mfaConfirm(totpCode, null)
+
+    /**
+     * `POST /api/v1/auth/mfa/confirm` with the own-account step-up (CONTRACT.md §25.1,
+     * §5.2 rule 4, contract 1.74).
+     *
+     * [currentPassword] is sent as `current_password` when given and omitted from the body
+     * when `null`. It is never logged, cached or replayed: a wrong one is `401` ([AuthError])
+     * and counts toward the tenant's lockout, so this request is never re-sent after it —
+     * not even by a refresh-and-retry.
+     */
+    suspend fun mfaConfirm(totpCode: String, currentPassword: Sensitive<String>?): Boolean {
         ensureOpen()
-        val body = buildJsonObject { put("totp_code", totpCode) }
+        val body = buildJsonObject {
+            put("totp_code", totpCode)
+            currentPassword?.let { put("current_password", it.expose()) }
+        }
         postJson(MFA_CONFIRM_PATH, body).use { http ->
             if (http.code != 200) {
                 throw ErrorMapper.fromHttpStatus(http.code, "mfaConfirm failed", http)
@@ -2771,6 +2820,129 @@ class AxiamClient private constructor(
             }
         }
     }
+
+    // ---- §38 Linking a sign-in provider to the signed-in account ----------
+    //
+    // Who may call these: the person signed in to THIS client through a console
+    // sign-in — login() or another first-party sign-in (§38.1 rule 9). A token
+    // minted for an OAuth2 client is refused 403, and that includes every token
+    // loginWithProviderIdToken (§37) returns: an Android app that signed its user
+    // in natively cannot link a second provider here. It either signs the person
+    // in with login() first (then links, natively or in a browser), or sends them
+    // to the AXIAM console. On a 403 nothing else is tried.
+
+    /**
+     * `GET /api/v1/users/me/federation-links` (CONTRACT.md §38, contract 1.74) — the
+     * providers linked to the signed-in account, and the providers the tenant offers for
+     * linking, each saying whether it links in a browser, with a native ID token, or both.
+     *
+     * Requires a console sign-in on this client (§38.1 rule 9): refused locally with
+     * [AuthError] and no wire call otherwise. Read once; not retried (rule 12).
+     */
+    suspend fun listMyProviderLinks(): MyProviderLinks {
+        ensureOpen()
+        return providerLinks.list()
+    }
+
+    /**
+     * `POST /api/v1/users/me/federation-links/start` (CONTRACT.md §38) — begin linking
+     * [federationConfigId] to the signed-in account in a browser.
+     *
+     * The SDK does not run the browser leg (§38.1 rule 11): send the browser to the returned
+     * [ProviderLinkStart.authorizeUrl]; at [redirectUri] read the provider's `code`, and pass
+     * it with [ProviderLinkStart.state] to [completeProviderLink] **on this same client** — the
+     * response set a browser-binding cookie in this client's jar and the completion is refused
+     * `401` without it (rule 10). [redirectUri] is sent verbatim; it must be on the deployment's
+     * console origin list, which the server checks.
+     *
+     * Step-up (rule 2): [currentPassword] is required, verified before any provider round
+     * trip; `401` if wrong (and it counts toward the tenant's lockout), `403` for an account
+     * with no password of its own. [invitationToken] is the token from an administrator's
+     * link-invitation mail (`users.invite_provider_link`), or `null`; it is omitted from the
+     * body when `null`. Both are [Sensitive] and never logged. Not retried on any status
+     * (rule 12). Errors per §38.2: `400` [NetworkError], `401` [AuthError], `403`
+     * [io.axiam.sdk.errors.AuthzError], `404` [io.axiam.sdk.errors.NotFoundError].
+     */
+    suspend fun startProviderLink(
+        federationConfigId: UUID,
+        redirectUri: String,
+        currentPassword: Sensitive<String>,
+        invitationToken: Sensitive<String>? = null,
+    ): ProviderLinkStart {
+        ensureOpen()
+        return providerLinks.start(federationConfigId, redirectUri, currentPassword, invitationToken)
+    }
+
+    /**
+     * `POST /api/v1/users/me/federation-links/complete` (CONTRACT.md §38) — finish the link
+     * [startProviderLink] began, with the `state` it returned and the `code` the provider
+     * sent to the `redirect_uri`.
+     *
+     * Must run on the client that started the link (§38.1 rule 10). A success with
+     * [ProviderLinkResult.alreadyLinked] `true` is a success: the identity was already linked
+     * to this account. Show the person [io.axiam.sdk.account.LinkedProvider.externalAccount]
+     * either way (rule 13). `401` for an unknown, spent, foreign or expired state or a missing
+     * binding cookie; `409` ([io.axiam.sdk.errors.ConflictError]) when the identity is linked
+     * to another account — never turned into an unlink and re-link (rule 12). [code] is
+     * [Sensitive]. Not retried.
+     */
+    suspend fun completeProviderLink(state: String, code: Sensitive<String>): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.complete(state, code)
+    }
+
+    /**
+     * `DELETE /api/v1/users/me/federation-links/{linkId}` (CONTRACT.md §38) — remove one of
+     * the signed-in account's links. The step-up [currentPassword] travels as the DELETE's
+     * JSON body `{"current_password": …}`.
+     *
+     * `409` ([io.axiam.sdk.errors.ConflictError]) when the link is the account's last way in
+     * (§38.1 rule 4); `404` when the link is not the caller's. Not retried.
+     */
+    suspend fun unlinkProvider(linkId: UUID, currentPassword: Sensitive<String>) {
+        ensureOpen()
+        providerLinks.unlink(linkId, currentPassword)
+    }
+
+    /**
+     * `POST /api/v1/users/me/federation-links/native` (CONTRACT.md §38 row 3) — link the
+     * provider identity an Android app's Google, Apple or Facebook (Limited Login) SDK just
+     * vouched for to the account signed in to this client.
+     *
+     * The ID token is verified exactly as §37's native sign-in verifies it (rule 6), so obtain
+     * it the same way: take [nativeNonce], give the provider's SDK its `hashed` half, and pass
+     * the `raw` half here as [nonce] (or use the [ProviderNonce] overload). [provider] is the
+     * provider's UUID or its `provider_slug`, sent exactly as given. A provider whose
+     * [io.axiam.sdk.account.LinkableProvider.linkableWithNativeToken] is `false` is refused.
+     *
+     * **Console sign-in only** (rule 9): the account is the one signed in with [login] (or
+     * another first-party sign-in) on this client — not one signed in with
+     * [loginWithProviderIdToken], whose tokens are refused `403`. [idToken], [nonce] and
+     * [currentPassword] are [Sensitive], sent once and never logged or kept; the provider
+     * token is single-use, so this is never retried. Every refusal of the ID token is one
+     * generic `400` ([NetworkError]); `401` a wrong password; `409` an identity linked to
+     * another account.
+     */
+    suspend fun linkProviderIdToken(
+        provider: String,
+        idToken: Sensitive<String>,
+        nonce: Sensitive<String>,
+        currentPassword: Sensitive<String>,
+    ): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.native(provider, idToken, nonce, currentPassword)
+    }
+
+    /**
+     * [linkProviderIdToken] with the pair [nativeNonce] produced: sends its `raw` half
+     * (CONTRACT.md §38.4), never `hashed`.
+     */
+    suspend fun linkProviderIdToken(
+        provider: String,
+        idToken: Sensitive<String>,
+        nonce: ProviderNonce,
+        currentPassword: Sensitive<String>,
+    ): ProviderLinkResult = linkProviderIdToken(provider, idToken, nonce.raw, currentPassword)
 
     // ---- §26 Pushed Authorization Requests (RFC 9126) --------------------
 

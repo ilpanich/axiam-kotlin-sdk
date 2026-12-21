@@ -130,6 +130,18 @@ internal object ManagementSupport {
             throw NetworkError("$operation: could not encode the request body: ${e.message}", e)
         }
 
+    /**
+     * The one-member step-up body `{"current_password": "…"}` of `users.delete_mfa_method`
+     * and `users.reset_mfa` (CONTRACT §5.2 rule 4, §27.16 (d)).
+     *
+     * The registry records that body as `untyped` (the spec's nullable `StepUpRequest`), so
+     * no model is generated for it; the generator calls this only when the caller passed a
+     * password and sends no body at all otherwise. The value is exposed here, into the
+     * request body, and nowhere else.
+     */
+    fun stepUpBody(currentPassword: io.axiam.sdk.Sensitive<String>): String =
+        JsonObject(mapOf("current_password" to JsonPrimitive(currentPassword.expose()))).toString()
+
     /** Removes any [OMIT_WHEN_EMPTY] property that encoded to an empty array. */
     private fun dropEmptyAllowlisted(encoded: JsonElement): JsonElement {
         val obj = encoded as? JsonObject ?: return encoded

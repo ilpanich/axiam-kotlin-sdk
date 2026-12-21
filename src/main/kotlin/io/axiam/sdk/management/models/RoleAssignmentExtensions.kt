@@ -17,3 +17,9 @@ package io.axiam.sdk.management.models
  * it rather than inside it.
  */
 fun RoleAssignment.inherits(): Boolean = inherit ?: true
+
+/**
+ * [RoleAssignment.inherits] for a row of `users.listRoles` (contract 1.74, §27.16 (a)):
+ * a [UserRoleAssignment] carries the same optional `inherit`, with the same default.
+ */
+fun UserRoleAssignment.inherits(): Boolean = inherit ?: true

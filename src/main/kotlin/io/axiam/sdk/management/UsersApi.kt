@@ -3,13 +3,19 @@
 // `python3 scripts/gen_management.py`; CI verifies the committed output is current.
 package io.axiam.sdk.management
 
+import io.axiam.sdk.Sensitive
 import io.axiam.sdk.internal.ManagementTransport
+import io.axiam.sdk.management.models.AccountLockReport
+import io.axiam.sdk.management.models.CreateFederationLinkInvitationRequest
 import io.axiam.sdk.management.models.CreateUserRequest
+import io.axiam.sdk.management.models.FederationLinkInvitationResponse
 import io.axiam.sdk.management.models.MfaMethodResponse
-import io.axiam.sdk.management.models.RoleAssignment
 import io.axiam.sdk.management.models.SessionResponse
+import io.axiam.sdk.management.models.UnlockRequest
+import io.axiam.sdk.management.models.UnlockResponse
 import io.axiam.sdk.management.models.UpdateUserRequest
 import io.axiam.sdk.management.models.UserResponse
+import io.axiam.sdk.management.models.UserRoleAssignment
 import java.util.UUID
 
 /**
@@ -123,11 +129,13 @@ class UsersApi internal constructor(
     }
 
     /**
-     * Revokes the account's sessions and its still-active `User` certificates — those issued for
-     * it (`user_id`), and, for a certificate issued without that binding, those its
-     * `metadata.user_id` or subject common name ties to it — before the account is tombstoned. A
-     * revoked certificate goes on its issuer's revocation list, and on Vault's for a `vault_pki`
-     * issuer through the cleanup job's sweep (#533).
+     * Ends every credential of the account before it is tombstoned (SB-14): sessions and refresh
+     * tokens, federation links, passkeys, password history, the OPAQUE record, SCIM provisioning
+     * tokens, group memberships and role assignments, and its still-active `User` certificates —
+     * those issued for it (`user_id`), and, for a certificate issued without that binding, those
+     * its `metadata.user_id` or subject common name ties to it. A revoked certificate goes on its
+     * issuer's revocation list, and on Vault's for a `vault_pki` issuer through the cleanup job's
+     * sweep (#533).
      *
      * Issues `DELETE /api/v1/users/{user_id}`.
      *
@@ -178,16 +186,30 @@ class UsersApi internal constructor(
      *
      * @param userId the user id to address
      * @param methodId the method id to address
+     * @param currentPassword the caller's current password, required by the server when the
+     *     caller acts on their OWN account (§5.2 rule 4, §27.16 (d)); null sends no body at all,
+     *     as an administrator acting on another user does
      */
-    suspend fun deleteMfaMethod(userId: UUID, methodId: UUID) {
+    suspend fun deleteMfaMethod(userId: UUID, methodId: UUID, currentPassword: Sensitive<String>?) {
         val path = "/api/v1/users/${userId}/mfa-methods/${methodId}"
+        val payload = currentPassword?.let { ManagementSupport.stepUpBody(it) }
         transport.send(
             operation = "users.delete_mfa_method",
             method = "DELETE",
             pathTemplate = "/api/v1/users/{user_id}/mfa-methods/{method_id}",
-            path = path,
+            path = path, body = payload, untypedWhenEmpty = true,
         )
     }
+
+    /**
+     * [deleteMfaMethod] with no step-up body: an administrator acting on another user, or a caller
+     * whose server predates contract 1.74. On the caller's OWN account the server answers `400`
+     * without one (§5.2 rule 4).
+     *
+     * @param userId the user id to address
+     * @param methodId the method id to address
+     */
+    suspend fun deleteMfaMethod(userId: UUID, methodId: UUID): Unit = deleteMfaMethod(userId, methodId, null)
 
     /**
      * Reset MFA for a user — evicts **every** factor: the WebAuthn credentials as well as the TOTP
@@ -206,20 +228,36 @@ class UsersApi internal constructor(
      * that look idempotent.
      *
      * @param userId the user id to address
+     * @param currentPassword the caller's current password, required by the server when the
+     *     caller acts on their OWN account (§5.2 rule 4, §27.16 (d)); null sends no body at all,
+     *     as an administrator acting on another user does
      */
-    suspend fun resetMfa(userId: UUID) {
+    suspend fun resetMfa(userId: UUID, currentPassword: Sensitive<String>?) {
         val path = "/api/v1/users/${userId}/reset-mfa"
+        val payload = currentPassword?.let { ManagementSupport.stepUpBody(it) }
         transport.send(
             operation = "users.reset_mfa",
             method = "POST",
             pathTemplate = "/api/v1/users/{user_id}/reset-mfa",
-            path = path,
+            path = path, body = payload, untypedWhenEmpty = true,
         )
     }
 
     /**
+     * [resetMfa] with no step-up body: an administrator acting on another user, or a caller whose
+     * server predates contract 1.74. On the caller's OWN account the server answers `400` without
+     * one (§5.2 rule 4).
+     *
+     * @param userId the user id to address
+     */
+    suspend fun resetMfa(userId: UUID): Unit = resetMfa(userId, null)
+
+    /**
      * Resets a locked user account: clears `locked_until`, resets `failed_login_attempts` to 0,
-     * and sets status back to `Active`.
+     * and sets status back to `Active`. Refused (`409`) while the account has an open account-lock
+     * report (O-7b, D-a): that lock is lifted only by the report's own unlock. Refused (`409`) for
+     * a deleted or anonymized account too (SB-14, audit lead N12): the repository refuses to write
+     * a status over a tombstone.
      *
      * Issues `POST /api/v1/users/{user_id}/unlock`.
      *
@@ -245,14 +283,18 @@ class UsersApi internal constructor(
      * the user **through group membership**, not only the ones assigned to them directly — that is
      * what a user's effective role list is, and splitting the two would give a caller a list that
      * disagrees with the authorization decision. Anything the role detail page's members panel
-     * shows as a group assignment therefore also appears here for each member.
+     * shows as a group assignment therefore also appears here for each member. Each row carries
+     * `source` (`direct` or `group`) and, for group rows, `group_id` and `group_name`, so a caller
+     * can tell what it may unassign from the user and what has to be changed on the group. The
+     * group's id and name are included only when the caller also holds `groups:get` (U-bundle
+     * review L2); without it a group row says `source: group` and nothing more.
      *
      * Issues `GET /api/v1/users/{user_id}/roles`.
      *
      * @param userId the user id to address
      * @return the server response
      */
-    suspend fun listRoles(userId: UUID): List<RoleAssignment> {
+    suspend fun listRoles(userId: UUID): List<UserRoleAssignment> {
         val path = "/api/v1/users/${userId}/roles"
         val node = transport.send(
             operation = "users.list_roles",
@@ -260,7 +302,7 @@ class UsersApi internal constructor(
             pathTemplate = "/api/v1/users/{user_id}/roles",
             path = path,
         )
-        return ManagementSupport.decodeList("users.list_roles", RoleAssignment.serializer(), node)
+        return ManagementSupport.decodeList("users.list_roles", UserRoleAssignment.serializer(), node)
     }
 
     /**
@@ -280,5 +322,114 @@ class UsersApi internal constructor(
             path = path,
         )
         return ManagementSupport.decodeList("users.list_sessions", SessionResponse.serializer(), node)
+    }
+
+    /**
+     * Issues `GET /api/v1/account-lock-reports`.
+     *
+     * Paginated: `total` on the returned page is the size of the WHOLE set, not of this page
+     * (§27.4 rule 4). Use `list_lock_reportsAll(...)` to walk every page.
+     *
+     * @param status the optional status filter, or null to omit it
+     * @param page where to start and how many to ask for, or null for the server's default
+     * @return the page of results
+     */
+    suspend fun listLockReports(status: String?, page: PageRequest?): Page<AccountLockReport> {
+        val path = "/api/v1/account-lock-reports"
+        val query = ManagementSupport.pageQuery(mapOf("status" to status), page)
+        val node = transport.send(
+            operation = "users.list_lock_reports",
+            method = "GET",
+            pathTemplate = "/api/v1/account-lock-reports",
+            path = path, query = query,
+        )
+        return ManagementSupport.decodePage("users.list_lock_reports", AccountLockReport.serializer(), node)
+    }
+
+    /**
+     * Walks `listLockReports` to exhaustion and returns every item (§27.4 rule 4).
+     *
+     * Stops on an empty page even when the server's `total` disagrees, so a misreporting server
+     * costs one wasted request rather than an unbounded loop.
+     *
+     * @param status the optional status filter, or null to omit it
+     * @param start the first window to request, or null for the server's default
+     * @return every item, in the server's order
+     */
+    suspend fun listLockReportsAll(status: String?, start: PageRequest? = null): List<AccountLockReport> =
+        ManagementSupport.collectPages(start) { listLockReports(status, it) }
+
+    /**
+     * Issues `GET /api/v1/account-lock-reports/{report_id}`.
+     *
+     * @param reportId the report id to address
+     * @return the server response
+     */
+    suspend fun getLockReport(reportId: UUID): AccountLockReport {
+        val path = "/api/v1/account-lock-reports/${reportId}"
+        val node = transport.send(
+            operation = "users.get_lock_report",
+            method = "GET",
+            pathTemplate = "/api/v1/account-lock-reports/{report_id}",
+            path = path,
+        )
+        return ManagementSupport.decode("users.get_lock_report", AccountLockReport.serializer(), node)
+    }
+
+    /**
+     * Unlocks the account of an open report, sending the password reset to the address the
+     * reviewer chose (`outcome`, O-7b D-b): the report's `old_email` (`restore_previous`) or its
+     * `new_email` (`reject_report`), and no other. In order: the lock's credential wipe is
+     * completed (every TOTP secret and WebAuthn credential, every session and refresh token); the
+     * account is put on the chosen address, marked verified, its password replaced by an unusable
+     * one, and a `Locked` account made `Active`; the report is resolved LAST (L3), so an unlock
+     * that fails part-way leaves it open and can simply be retried; then the reset mail is sent.
+     *
+     * Issues `POST /api/v1/account-lock-reports/{report_id}/unlock`.
+     *
+     * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
+     * that look idempotent.
+     *
+     * @param reportId the report id to address
+     * @param body the request body
+     * @return the server response
+     */
+    suspend fun resolveLockReport(reportId: UUID, body: UnlockRequest): UnlockResponse {
+        val path = "/api/v1/account-lock-reports/${reportId}/unlock"
+        val payload = ManagementSupport.encodeBody("users.resolve_lock_report", UnlockRequest.serializer(), body)
+        val node = transport.send(
+            operation = "users.resolve_lock_report",
+            method = "POST",
+            pathTemplate = "/api/v1/account-lock-reports/{report_id}/unlock",
+            path = path, body = payload,
+        )
+        return ManagementSupport.decode("users.resolve_lock_report", UnlockResponse.serializer(), node)
+    }
+
+    /**
+     * Mail a user a single-use, seven-day invitation to link one provider to their own account.
+     * Permission `users:update`, in the acting tenant. The invitation grants nothing: the user
+     * signs in, confirms their password and completes the provider flow themselves. No subject is
+     * ever entered here.
+     *
+     * Issues `POST /api/v1/users/{user_id}/federation-link-invitations`.
+     *
+     * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
+     * that look idempotent.
+     *
+     * @param userId the user id to address
+     * @param body the request body
+     * @return the server response
+     */
+    suspend fun inviteProviderLink(userId: UUID, body: CreateFederationLinkInvitationRequest): FederationLinkInvitationResponse {
+        val path = "/api/v1/users/${userId}/federation-link-invitations"
+        val payload = ManagementSupport.encodeBody("users.invite_provider_link", CreateFederationLinkInvitationRequest.serializer(), body)
+        val node = transport.send(
+            operation = "users.invite_provider_link",
+            method = "POST",
+            pathTemplate = "/api/v1/users/{user_id}/federation-link-invitations",
+            path = path, body = payload,
+        )
+        return ManagementSupport.decode("users.invite_provider_link", FederationLinkInvitationResponse.serializer(), node)
     }
 }

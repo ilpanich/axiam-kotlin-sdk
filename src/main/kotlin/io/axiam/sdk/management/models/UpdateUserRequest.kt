@@ -3,6 +3,8 @@
 // `python3 scripts/gen_management.py`; CI verifies the committed output is current.
 package io.axiam.sdk.management.models
 
+import io.axiam.sdk.Sensitive
+import kotlinx.serialization.Contextual
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -15,6 +17,11 @@ import kotlinx.serialization.json.JsonElement
  * the properties you mean to change is the whole API — there is no builder because Kotlin does not
  * need one, and no way to accidentally send a field you did not name.
  *
+ * @property currentPassword The caller's current password. Required when a user changes their
+ *     OWN email address — the address a password reset is mailed to — as `POST
+ *     /api/v1/auth/password/change` requires it (SB-08). Ignored on every other update, and on an
+ *     administrator's update of another user. -- SECRET: redacted from toString and from every
+ *     rendering except the one request body it is sent in
  * @property email the server's email field
  * @property metadata the server's metadata field
  * @property status the server's status field
@@ -22,6 +29,7 @@ import kotlinx.serialization.json.JsonElement
  */
 @Serializable
 data class UpdateUserRequest(
+    @SerialName("current_password") val currentPassword: @Contextual Sensitive<String>? = null,
     @SerialName("email") val email: String? = null,
     @SerialName("metadata") val metadata: JsonElement? = null,
     @SerialName("status") val status: UserStatus? = null,

@@ -31,13 +31,43 @@ Source: [ilpanich/axiam-kotlin-sdk](https://github.com/ilpanich/axiam-kotlin-sdk
 
 ## Contract conformance
 
-This SDK conforms to **contract 1.73**: CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
+This SDK conforms to **contract 1.74**: CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
 `validateToken`/`introspectToken` declined — gRPC-only, and this SDK ships no gRPC transport; see
 [Scope of this SDK (v1)](#scope-of-this-sdk-v1) below), §9–§13 and §12.7, §14, §15, §17, §19,
 §20, §21, §22, §23, §24, §25, §26, §27, §28 (including §6.1 mTLS), and §28.12, §29, §30, §31, §32,
-§33, §36 and §37, with §32.7 and §33.2 signed. Manifest pruning: not offered in any namespace (§27.10). §12 is implemented in full at its
+§33, §36, §37 and §38 (rows 1, 2 and 3), with §32.7 and §33.2 signed. Manifest pruning: not offered in any namespace (§27.10). §12 is implemented in full at its
 1.38 shape: all **thirteen** operations, including the four public "Sign in with X" entry points,
 as `suspend` functions on the same `AxiamClient`.
+
+**Contract 1.74 — security audit 2026-12-16 remediation (§34.18).** Re-vendored `CONTRACT.md`,
+`openapi.json` and `management-registry.json` (206 operations in 29 namespaces) and regenerated the §27 layer.
+(a) own-account step-up (§5.2 rule 4): `users.update` carries `UpdateUserRequest.currentPassword`
+(`Sensitive<String>`); `users().deleteMfaMethod(userId, methodId, currentPassword)` and
+`users().resetMfa(userId, currentPassword)` send exactly `{"current_password": …}` when a password is given and
+no body and no `Content-Type` when it is `null` (the pre-1.74 overloads are kept); `mfaConfirm(totpCode,
+currentPassword)` and `webauthnRegisterFinish(…, currentPassword)` add an optional password, omitted from the body
+when `null`. None of these requests is re-sent by a refresh after its `401`. (b) `users.listLockReports` /
+`getLockReport` / `resolveLockReport` and their models, with open enumerations. (d) `users.listRoles` answers
+`UserRoleAssignment` (`source`, `groupId`, `groupName`). (e) `federation.oidcAuthorize` takes
+`currentPassword` and returns the server's `state`; `oidcCallback` returns `externalAccount`.
+
+**§38 — linking a sign-in provider (contract 1.74).** On `AxiamClient`: `listMyProviderLinks()`,
+`startProviderLink(federationConfigId, redirectUri, currentPassword, invitationToken?)`,
+`completeProviderLink(state, code)`, `unlinkProvider(linkId, currentPassword)` and the native
+`linkProviderIdToken(provider, idToken, nonce, currentPassword)` (also taking the `ProviderNonce` from
+`nativeNonce()`, whose `raw` half is sent); `users().inviteProviderLink(...)` is the generated §27 operation. They
+take a **console sign-in only** (§38.1 rule 9): call them on a client signed in with `login()` (or another
+first-party sign-in). An Android app that signed its user in with `loginWithProviderIdToken` (§37) holds an OAuth2
+client's token, which the server refuses `403` here, and the SDK does not try another credential: sign the person
+in with `login()` first, then link — natively with the provider SDK's ID token, or in a browser — or send them to
+the AXIAM console. Start and complete one browser link on the same `AxiamClient` (its cookie jar carries the
+`__Host-axiam_fed_bind` binding); the SDK never opens `authorizeUrl` or follows a redirect, and passes
+`redirectUri` verbatim. No link operation is retried or refreshed on any status; `alreadyLinked = true` is a success,
+and `link.externalAccount` is always returned for the app to show.
+
+| SDK | Row 1 (browser link) | Row 3 (native link) | Row 2 (`users.invite_provider_link`) |
+|---|---|---|---|
+| Kotlin | MUST — implemented | MUST — implemented | MUST — implemented |
 
 **Contract 1.73 — TLS 1.3 minimum (§6.3, §34.17).** This SDK conforms to contract 1.73 §6.3: (a) every TLS
 connection it builds — REST, the JWKS fetch, the §22 AMQP reactor transport and every §6.1 mTLS connection — offers
@@ -257,7 +287,7 @@ from `axiam` (contract 1.71) at `656b055` (`proto/` unchanged since 1.62; spec d
 `sha256:b405dda9…13639`), and the §27 surface is generated from them. See
 [MCP resource-server helpers](#mcp-resource-server-helpers-ioaxiamsdkmcp-28-opt-in) below for §28.
 
-**§27 is the Management API** — all 202 operations across 29 namespaces, with the §27.6 declarative
+**§27 is the Management API** — all 206 operations across 29 namespaces, with the §27.6 declarative
 layer (and, from contract 1.62, its `network` section). See [Management API](#management-api-27) below.
 
 **§24.6b — the linked-API ceremony helper — is deliberately absent, and this is not a capability
@@ -2223,7 +2253,7 @@ Worked end to end in [`examples/par-login`](examples/par-login) (`./gradlew runP
 
 ## Management API (§27)
 
-The administrative surface: 202 operations across 29 namespaces — users, groups, roles,
+The administrative surface: 206 operations across 29 namespaces — users, groups, roles,
 permissions, resources, scopes, service accounts, certificates, CA certificates, PGP keys, webhooks,
 OAuth2 clients, federation, notification rules, e-mail config, settings, SCIM tokens, reactors,
 WebAuthn policy, audit, privacy, organizations, tenants, platform, (contract 1.54 – 1.57)
