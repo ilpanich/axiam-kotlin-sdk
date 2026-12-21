@@ -31,7 +31,7 @@ repositories {
 // kotlin-stdlib 2.3 and 3.5+ needs 2.3.21, newer than the Kotlin 2.2.21 this
 // SDK is published against (the CI floor leg). Move it together with
 // kotlinFloor in gradle.properties.
-val ktorVersion = "3.3.3"
+val ktorVersion = "3.3.5"
 val rabbitMqVersion = "5.38.0"
 val jnaVersion = "5.19.1"
 // OkHttp's artifacts must move in lockstep: okhttp-urlconnection,
