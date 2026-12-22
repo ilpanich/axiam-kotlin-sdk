@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-22
+
 ### Changed
 
 - **The newest CI leg now runs on Kotlin 2.5.0** (was 2.4.21; 2.5.0 is the current GA).
@@ -14,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   because CodeQL's Kotlin extractor does not support 2.5.0 yet. The published artifact is unchanged: it still
   targets the 2.2.21 floor (`kotlinFloor`), JVM 17 floor, JDK 27 newest. The 2.5.0 compiler warns that
   language version 2.2 is deprecated, so a future compiler will force the floor up.
+
+- Monthly dependency and toolchain update (2026-12)
+
+- Bump the minor-patch group with 3 updates
+
+- Bump gradle/actions/setup-gradle
+
+### Fixed
+
+- Keep the default Kotlin plugin at 2.4.21 for CodeQL
 
 ## [1.7.0] - 2026-12-21
 
