@@ -363,21 +363,21 @@ This SDK has **two** version axes, and floor + newest applies to each:
 | Axis | Floor | Newest tested | What the floor means |
 |---|---|---|---|
 | **JVM** | 17 | 27 | `jvmTarget` — the bytecode level in every class file. An older JVM fails with `UnsupportedClassVersionError` at class-load. |
-| **Kotlin** | 2.2.21 | 2.4.21 | The language/API level and `kotlin-stdlib` the artifact is *published* against. An older consumer compiler cannot read the SDK's `@Metadata`. |
+| **Kotlin** | 2.2.21 | 2.5.0 | The language/API level and `kotlin-stdlib` the artifact is *published* against. An older consumer compiler cannot read the SDK's `@Metadata`. |
 
 Both are exported as `io.axiam.sdk.SupportedVersions`.
 
 **Each floor enforces itself downward; neither enforces itself upward.** That
 asymmetry is the whole reason this section exists. JVM 17 bytecode loads on
 JDK 27 whether or not anybody ever ran it there, and 2.2-compiled metadata is
-read by a 2.4 compiler whether or not anybody ever compiled against it. Both
+read by a 2.5 compiler whether or not anybody ever compiled against it. Both
 upper claims are unproven unless something builds them — so the gating matrix in
 `sdk-ci-kotlin.yml` runs two legs, each pinning one end of *both* axes:
 
 | Leg | JDK | Kotlin |
 |---|---|---|
 | floor | 17 | 2.2.21 |
-| newest | 27 | 2.4.21 |
+| newest | 27 | 2.5.0 |
 
 ### Why the published Kotlin stays at the floor (2.2.21)
 
@@ -405,7 +405,7 @@ Both ends are Gradle properties, so either leg is reproducible locally:
 
 ```bash
 ./gradlew test -PkotlinVersion=2.2.21                       # floor
-./gradlew test -PtestJavaVersion=27                         # newest (Kotlin 2.4.21 is the default)
+./gradlew test -PtestJavaVersion=27                         # newest (Kotlin 2.5.0 is the default)
 ```
 
 ### Why the tests fork a separate JVM

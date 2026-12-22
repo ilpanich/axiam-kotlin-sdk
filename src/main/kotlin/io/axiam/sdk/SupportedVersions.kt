@@ -61,5 +61,5 @@ public object SupportedVersions {
      * Mirrors the upper CI leg. This is the forward-compatibility claim: a
      * consumer on this Kotlin can build against the published artifact.
      */
-    public const val NEWEST_TESTED_KOTLIN: String = "2.4.21"
+    public const val NEWEST_TESTED_KOTLIN: String = "2.5.0"
 }

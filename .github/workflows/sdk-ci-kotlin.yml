@@ -44,9 +44,9 @@ jobs:
           - name: floor — JDK 17, Kotlin 2.2.21
             java: '17'
             kotlin: '2.2.21'
-          - name: newest — JDK 27, Kotlin 2.4.21
+          - name: newest — JDK 27, Kotlin 2.5.0
             java: '27'
-            kotlin: '2.4.21'
+            kotlin: '2.5.0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
