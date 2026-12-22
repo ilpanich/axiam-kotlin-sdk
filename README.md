@@ -387,9 +387,11 @@ would **narrow** it — every consumer still on 2.2 or 2.3 would be locked out.
 
 The build tool and the published target are two separate settings in
 `gradle.properties`. `kotlinVersion` is the Kotlin Gradle plugin and compiler
-that run the build; it tracks the newest release, because a build tool's
-security fixes matter (GHSA-r937-wjx7-w2jp, a build-cache deserialization flaw,
-is fixed only in plugin 2.4.20). `kotlinFloor` is what consumers see: the build
+that run the build; it tracks the newest release that CodeQL can analyse,
+because a build tool's security fixes matter (GHSA-r937-wjx7-w2jp, a build-cache
+deserialization flaw, is fixed only in plugin 2.4.20). It is 2.4.21 for now:
+CodeQL's Kotlin extractor refuses 2.5.0 ("supports versions below 2.4.30"), so
+the newest leg passes `-PkotlinVersion=2.5.0` instead. `kotlinFloor` is what consumers see: the build
 pins `apiVersion`, `languageVersion` and `coreLibrariesVersion` to it, so the
 `@Metadata` and the POM's `kotlin-stdlib` say 2.2.21 whichever compiler wrote
 them. `VersionPolicyTest` reads both back from the compiled classes and the
@@ -405,7 +407,7 @@ Both ends are Gradle properties, so either leg is reproducible locally:
 
 ```bash
 ./gradlew test -PkotlinVersion=2.2.21                       # floor
-./gradlew test -PtestJavaVersion=27                         # newest (Kotlin 2.5.0 is the default)
+./gradlew test -PtestJavaVersion=27 -PkotlinVersion=2.5.0   # newest
 ```
 
 ### Why the tests fork a separate JVM
