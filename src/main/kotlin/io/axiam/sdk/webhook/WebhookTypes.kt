@@ -6,20 +6,20 @@ import java.util.Arrays
 /**
  * A successfully-verified webhook delivery (CONTRACT.md §13.2).
  *
- * [eventType] and [deliveryId] come from the `X-Axiam-Event` /
- * `X-Axiam-Delivery` headers respectively — NEITHER is covered by the HMAC,
- * so they are informational only, echoed back for convenience; only
- * [timestamp] (from the signed `t=` field) and [body] are what the signature
- * actually attests to. [deliveryId] is the at-least-once dedup key: a retried
- * delivery replays a validly-signed body inside the freshness window, so a
- * receiver that must not double-process an event should keep a short-lived
- * seen-set of delivery ids (CONTRACT.md §13.3 rule 7).
+ * [eventType] is the signed body's `"event"` field. [deliveryId] comes from the
+ * `X-Axiam-Delivery` header, which the HMAC does NOT cover, so it is
+ * informational only; only [timestamp] (from the signed `t=` field) and [body]
+ * are what the signature actually attests to. [deliveryId] is the
+ * at-least-once dedup key: a retried delivery replays a validly-signed body
+ * inside the freshness window, so a receiver that must not double-process an
+ * event should keep a short-lived seen-set of delivery ids (CONTRACT.md §13.3
+ * rule 7).
  *
  * A plain `class` (not `data class`): [ByteArray]'s structural equality
  * requires [Arrays.equals]/`contentEquals`, which a synthesized data-class
  * `equals`/`hashCode` would get wrong (array reference identity instead).
  *
- * @property eventType  the `X-Axiam-Event` header value, or `null` if not supplied
+ * @property eventType  the signed body's `"event"` string, or `null` if the body carries none
  * @property deliveryId the `X-Axiam-Delivery` header value, or `null` if not supplied
  * @property timestamp  the signed `t=` timestamp, as an [Instant]
  * @property body       the exact raw request body bytes that were verified

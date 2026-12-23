@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `AxiamWebhooks.verify` no longer returns `WebhookEvent.eventType` from the unsigned
+  `X-Axiam-Event` header, which anyone holding one signed delivery could rewrite (H-080). It is now
+  the signed body's top-level `"event"` string, or `null` when the body has none; `eventHeader` is
+  still accepted and ignored. **Upgrade note:** AXIAM's current user event bodies carry no `event`
+  field, so a receiver that routes on `eventType` gets `null` and must decide what to do with the
+  header value itself, knowing it is unauthenticated.
+
 ## [1.7.1] - 2026-12-22
 
 ### Changed

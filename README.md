@@ -1379,6 +1379,10 @@ constant-time comparison (`MessageDigest.isEqual`) over the decoded MAC bytes. I
 sealed `WebhookVerifyResult` — `Success(WebhookEvent)` or `Failure(WebhookVerifyError)` — never
 throws on a bad signature, and never surfaces the expected MAC or the secret in an error message.
 
+**`eventType` comes from the signed body, never from `X-Axiam-Event`.** That header is not covered
+by the signature, so `verify` ignores `eventHeader`; `eventType` is the body's top-level `"event"`
+string, and `null` when the body has none.
+
 **Pass the exact raw request body bytes.** Re-serializing a parsed JSON object changes key order
 and/or whitespace and breaks the MAC — read the body as bytes/text before any JSON parsing, and
 hand THAT to `verify`.

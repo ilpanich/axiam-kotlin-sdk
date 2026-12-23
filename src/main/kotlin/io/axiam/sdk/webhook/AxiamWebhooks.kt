@@ -1,6 +1,9 @@
 package io.axiam.sdk.webhook
 
 import io.axiam.sdk.Sensitive
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -52,8 +55,9 @@ object AxiamWebhooks {
      * @param timestampHeader optional `X-Axiam-Timestamp` header value. When
      *   supplied it MUST equal the `t=` value parsed from [signatureHeader];
      *   a mismatch is treated as a malformed header (CONTRACT.md §13.3 rule 2).
-     * @param eventHeader optional `X-Axiam-Event` header value, echoed back on
-     *   [WebhookEvent.eventType] on success — not covered by the MAC.
+     * @param eventHeader the `X-Axiam-Event` header value. Accepted and ignored:
+     *   the MAC does not cover it, so anyone who holds one signed delivery can
+     *   relabel it. [WebhookEvent.eventType] is read from the signed body.
      * @param deliveryHeader optional `X-Axiam-Delivery` header value, echoed
      *   back on [WebhookEvent.deliveryId] on success — not covered by the
      *   MAC. Callers should dedup retried deliveries on this id (CONTRACT.md
@@ -70,7 +74,7 @@ object AxiamWebhooks {
         signatureHeader: String,
         body: ByteArray,
         timestampHeader: String? = null,
-        eventHeader: String? = null,
+        @Suppress("UNUSED_PARAMETER") eventHeader: String? = null,
         deliveryHeader: String? = null,
         tolerance: Duration = DEFAULT_TOLERANCE,
         now: Instant = Instant.now(),
@@ -110,13 +114,22 @@ object AxiamWebhooks {
 
         return WebhookVerifyResult.Success(
             WebhookEvent(
-                eventType = eventHeader,
+                eventType = signedEventType(body),
                 deliveryId = deliveryHeader,
                 timestamp = Instant.ofEpochSecond(timestamp),
                 body = body,
             ),
         )
     }
+
+    /**
+     * The verified body's top-level `"event"` string, or `null` when the body is not a JSON
+     * object carrying one. A body that does not decode is still a verified delivery.
+     */
+    private fun signedEventType(body: ByteArray): String? = runCatching {
+        val event = (Json.parseToJsonElement(body.decodeToString()) as? JsonObject)?.get("event")
+        (event as? JsonPrimitive)?.takeIf { it.isString }?.content
+    }.getOrNull()
 
     /** `"<timestamp>.<raw_body>"` as ASCII/UTF-8 bytes — exactly what the server signs. */
     private fun signedPayload(timestamp: Long, body: ByteArray): ByteArray =
