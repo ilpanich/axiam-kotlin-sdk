@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still accepted and ignored. **Upgrade note:** AXIAM's current user event bodies carry no `event`
   field, so a receiver that routes on `eventType` gets `null` and must decide what to do with the
   header value itself, knowing it is unauthenticated.
+- OPAQUE: a password containing a NUL character is refused with a `NetworkError` before the native
+  call, instead of being cut at the NUL by the C ABI (H-054).
 
 ## [1.7.1] - 2026-12-22
 
