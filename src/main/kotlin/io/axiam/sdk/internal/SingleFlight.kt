@@ -143,11 +143,13 @@ internal class SingleFlight<T : Any> private constructor(private val scope: Coro
         key: Any = Unit,
         fastPath: () -> T? = { null },
         beforePublish: (T) -> Unit = {},
+        // false: a settled flight still waiting to be vacated is not joined (§9 rule 6(d)).
+        joinSettled: Boolean = true,
         block: suspend () -> T,
     ): T {
         val shared = mutex.withLock {
             fastPath()?.let { return it }
-            inFlight[key] ?: start(key, beforePublish, block)
+            inFlight[key]?.takeIf { joinSettled || !it.isCompleted } ?: start(key, beforePublish, block)
         }
         // Awaited OUTSIDE the mutex: a waiter never holds the lock it (or the
         // worker's vacate) would otherwise need. `getOrThrow` rethrows the

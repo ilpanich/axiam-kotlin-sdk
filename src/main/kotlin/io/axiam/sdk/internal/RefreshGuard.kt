@@ -1,5 +1,7 @@
 package io.axiam.sdk.internal
 
+import io.axiam.sdk.errors.AuthError
+
 /**
  * The §9 single-flight refresh guard (CONTRACT.md §9): at most ONE in-flight
  * `POST /api/v1/auth/refresh` across any number of concurrent coroutines that
@@ -74,10 +76,22 @@ class RefreshGuard(
     suspend fun refreshIfNeeded(
         observedAccessToken: String,
         doRefresh: suspend () -> TokenPair,
+    ): TokenPair = refreshIfNeeded(observedAccessToken, sessionGeneration(), doRefresh)
+
+    /**
+     * As [refreshIfNeeded], for a caller whose need arose under [askedUnder]: once that session has
+     * been replaced or ended the caller neither starts nor joins a refresh (CONTRACT.md §9 rule 8).
+     */
+    internal suspend fun refreshIfNeeded(
+        observedAccessToken: String,
+        askedUnder: Long,
+        doRefresh: suspend () -> TokenPair,
     ): TokenPair {
-        val generation = sessionGeneration()
+        if (askedUnder != sessionGeneration()) {
+            throw AuthError("the session changed (login, logout or close); it is not refreshed for an earlier one")
+        }
         return flight.run(
-            key = generation,
+            key = askedUnder,
             // Someone already refreshed while we waited for the lock.
             // §9 rule 6(d): a settled result is only for a caller that still holds the token it
             // replaced. Anyone else refreshes anew.
@@ -89,8 +103,9 @@ class RefreshGuard(
             },
             beforePublish = {
                 replaced = observedAccessToken
-                current = generation to it
+                current = askedUnder to it
             },
+            joinSettled = false,
             block = doRefresh,
         )
     }

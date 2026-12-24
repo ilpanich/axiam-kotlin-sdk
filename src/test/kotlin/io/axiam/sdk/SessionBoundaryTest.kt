@@ -148,14 +148,18 @@ class SessionBoundaryTest {
     }
 
     @Test
-    fun `logout with the access cookie gone still clears the refresh cookie`() {
+    fun `logout with the access cookie gone refreshes once and ends the session`() {
         accessMaxAge = "; Max-Age=3"
         server().use { server ->
             client(server).use { client ->
                 runBlocking {
                     client.login("a@example.com", "pw")
                     Thread.sleep(3500)
-                    assertThrows(AuthError::class.java) { runBlocking { client.logout() } }
+                    client.logout()
+                    assertEquals(
+                        listOf("/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout"),
+                        paths.toList(),
+                    )
                     assertNothingLeft(client)
                 }
             }

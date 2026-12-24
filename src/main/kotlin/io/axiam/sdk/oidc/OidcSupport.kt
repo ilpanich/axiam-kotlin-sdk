@@ -1,5 +1,7 @@
 package io.axiam.sdk.oidc
 
+import io.axiam.sdk.internal.withTotalDeadline
+import io.axiam.sdk.internal.SignIn
 import io.axiam.sdk.Sensitive
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.AxiamException
@@ -933,17 +935,20 @@ internal class OidcSupport(
             put("state", params.state)
             put("code", params.code)
         }
-        val response = postJsonAbsolute(baseUrl + SSO_CALLBACK_PATH, body)
+        // The response replaces the session only once it has been read in full (§9 rule 8).
+        val signIn = session.beginSignIn()
+        val response = postJsonAbsolute(baseUrl + SSO_CALLBACK_PATH, body, signIn)
         response.use {
             if (it.code != 200) throw ErrorMapper.fromHttpStatus(it.code, "ssoComplete request failed", it)
-            onSessionEstablishedWithUnknownScope()
             val json = parseJsonObject(it)
-            return SsoCompleteResult(
+            val result = SsoCompleteResult(
                 userId = json.str("user_id"),
                 sessionId = json.str("session_id"),
                 expiresIn = json.long("expires_in"),
                 redirectUri = json.str("redirect_uri"),
             )
+            session.adopt(signIn) { onSessionEstablishedWithUnknownScope() }
+            return result
         }
     }
 
@@ -1101,17 +1106,20 @@ internal class OidcSupport(
         body: JsonObject,
         operation: String,
     ): SsoCompleteResult {
-        val response = postJsonAbsolute(baseUrl + path, body)
+        // The response replaces the session only once it has been read in full (§9 rule 8).
+        val signIn = session.beginSignIn()
+        val response = postJsonAbsolute(baseUrl + path, body, signIn)
         response.use {
             if (it.code != 200) throw ErrorMapper.fromHttpStatus(it.code, "$operation request failed", it)
-            onSessionEstablishedWithUnknownScope()
             val json = parseJsonObject(it)
-            return SsoCompleteResult(
+            val result = SsoCompleteResult(
                 userId = json.str("user_id"),
                 sessionId = json.str("session_id"),
                 expiresIn = json.long("expires_in"),
                 redirectUri = json.str("redirect_uri"),
             )
+            session.adopt(signIn) { onSessionEstablishedWithUnknownScope() }
+            return result
         }
     }
 
@@ -2121,10 +2129,11 @@ internal class OidcSupport(
         }
     }
 
-    private suspend fun postJsonAbsolute(url: String, body: JsonObject): Response {
+    private suspend fun postJsonAbsolute(url: String, body: JsonObject, signIn: SignIn? = null): Response {
         val payload = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
-        val request = Request.Builder().url(url).post(payload).build()
-        return executeRequest(request)
+        val request = Request.Builder().url(url).post(payload)
+        signIn?.let { request.tag(SignIn::class.java, it) }
+        return executeRequest(request.build())
     }
 
     /**
@@ -2181,7 +2190,9 @@ internal class OidcSupport(
         client: OkHttpClient = httpClient,
     ): Response = withContext(Dispatchers.IO) {
         try {
-            client.newCall(request).execute()
+            val call = client.newCall(request)
+            if (request.tag(SignIn::class.java) != null) call.withTotalDeadline(client)
+            call.execute()
         } catch (e: IOException) {
             throw NetworkError("request failed: ${e.message}", e)
         }

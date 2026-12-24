@@ -40,7 +40,15 @@ import okhttp3.Response
 class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        val original = chain.request()
+        var original = chain.request()
+        // A logout's own requests: their headers are complete.
+        if (original.tag(Detached::class.java) != null) return chain.proceed(original)
+        // §9 rule 8: the session this request belongs to, read before anything is attached.
+        if (original.tag(SessionTag::class.java) == null) {
+            original = original.newBuilder()
+                .tag(SessionTag::class.java, SessionTag(session.sessionGeneration(), false))
+                .build()
+        }
         val sameHost = session.isBaseHost(original.url.host)
         // CONTRACT.md §12.1 rule 3 / §6.1 rule 11 / §14.6 (contract 1.62, C162-05):
         // a request to `/oauth2/*` never carries a session's or an adopted
@@ -87,9 +95,8 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
             }
         }
 
-        val response = chain.proceed(builder.build())
-        response.header("X-CSRF-Token")?.let { session.setCsrfToken(it) }
-        return response
+        // Only SessionState.guardSessionCookies stores what a response sets.
+        return chain.proceed(builder.build())
     }
 
     /** Whether [path] is an operation that acts for the signed-in caller. */

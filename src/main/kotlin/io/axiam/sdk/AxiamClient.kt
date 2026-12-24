@@ -1,5 +1,18 @@
 package io.axiam.sdk
 
+import io.axiam.sdk.internal.OneShotBody
+import okhttp3.CookieJar
+import okhttp3.Cookie
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CompletableDeferred
+import io.axiam.sdk.internal.withTotalDeadline
+import io.axiam.sdk.internal.totalTimeoutMillis
+import io.axiam.sdk.internal.SignIn
+import io.axiam.sdk.internal.SessionTag
+import io.axiam.sdk.internal.Detached
+import io.axiam.sdk.internal.Departure
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.AuthzError
 import io.axiam.sdk.errors.ErrorMapper
@@ -274,6 +287,15 @@ class AxiamClient private constructor(
         val tlsOffersPostQuantum: Boolean,
     ) {
         companion object {
+            private fun readOnly(store: CookieManager): java.net.CookieHandler = object : java.net.CookieHandler() {
+                override fun get(
+                    uri: java.net.URI,
+                    requestHeaders: Map<String, List<String>>,
+                ): Map<String, List<String>> = store.get(uri, requestHeaders)
+
+                override fun put(uri: java.net.URI, responseHeaders: Map<String, List<String>>) = Unit
+            }
+
             /** The former `init {}` body: every one-time, session-wide construction step. */
             fun build(b: Builder): Core {
                 val baseUrl = b.baseUrl.trimEnd('/')
@@ -294,7 +316,8 @@ class AxiamClient private constructor(
                     // §4: per-client cookie jar. §6/§6.1: strict TLS (+ optional customCa,
                     // + optional client identity) is ALWAYS re-applied — an override can
                     // never drop the jar or weaken verification.
-                    .cookieJar(okhttp3.JavaNetCookieJar(cookieManager))
+                    // Read-only: SessionState.guardSessionCookies is the only writer (§9 rule 8).
+                    .cookieJar(okhttp3.JavaNetCookieJar(readOnly(cookieManager)))
                     .sslSocketFactory(tls.sslContext.socketFactory, tls.trustManager)
                     // §6.3: TLS 1.3 only, whatever the base client's specs said; a
                     // base that refused cleartext (loopback dev only) keeps refusing it.
@@ -318,6 +341,8 @@ class AxiamClient private constructor(
 
                 val telemetry = TelemetryDispatcher(b.telemetryHook)
                 val decisionMemo = DecisionMemo(b.decisionMemoTtl.toKotlinDuration())
+                // §17.1 rule 9: whatever stores new credentials clears the memo with it.
+                session.onCredentialsChanged { decisionMemo.clear() }
                 // §19.2 rule 6: a setting we lowered is reported, not swallowed. The
                 // memo TTL is the only clamped setting here — §16.1's table is not
                 // configurable, only switchable — so it is the only emitter.
@@ -352,15 +377,7 @@ class AxiamClient private constructor(
                     // webauthnFinish and authenticateDevice do, and drop
                     // whatever the PREVIOUS principal had memoized (§17.1
                     // rule 9's reasoning, applied here too).
-                    onSessionEstablishedWithUnknownScope = {
-                        principalReachGateRef.set(null)
-                        decisionMemo.clear()
-                        // CONTRACT 1.52 N4.4 (C-12): the SSO/federation
-                        // completions are also later session-establishing
-                        // calls, reached only on success — replace any device
-                        // token a prior authenticateDevice() had adopted.
-                        session.clearDeviceToken()
-                    },
+                    onSessionEstablishedWithUnknownScope = { principalReachGateRef.set(null) },
                     // §33.7 rule 5: cibaPoll follows §16 like any read.
                     retryEnabled = b.retryEnabled,
                     telemetry = telemetry,
@@ -868,6 +885,10 @@ class AxiamClient private constructor(
      */
     suspend fun login(email: String, password: String): LoginResult {
         ensureOpen()
+        return login(email, password, session.beginSignIn())
+    }
+
+    private suspend fun login(email: String, password: String, signIn: SignIn): LoginResult {
         onCredentialChange()
         val body = buildJsonObject {
             put("tenant_slug", tenantId)
@@ -876,17 +897,9 @@ class AxiamClient private constructor(
             put("username_or_email", email)
             put("password", password)
         }
-        postJson(LOGIN_PATH, body).use { response ->
+        postSignIn(LOGIN_PATH, body, signIn).use { response ->
             when (response.code) {
-                200 -> {
-                    val (organizationLevel, scope) = loginScopeOf(response)
-                    return LoginResult(
-                        mfaRequired = false,
-                        user = buildUser(),
-                        organizationLevel = organizationLevel,
-                        scope = scope,
-                    )
-                }
+                200 -> return adoptLogin(signIn, response)
                 202 -> {
                     val wire = readJson(response)
                     val challenge = wire["challenge_token"]?.jsonPrimitive?.content ?: ""
@@ -941,22 +954,17 @@ class AxiamClient private constructor(
      */
     suspend fun verifyMfa(mfaToken: Sensitive<String>, totpCode: String): LoginResult {
         ensureOpen()
+        val signIn = session.beginSignIn()
         onCredentialChange()
         val body = buildJsonObject {
             put("challenge_token", mfaToken.expose())
             put("totp_code", totpCode)
         }
-        postJson(MFA_VERIFY_PATH, body).use { response ->
+        postSignIn(MFA_VERIFY_PATH, body, signIn).use { response ->
             if (response.code != 200) {
                 throw ErrorMapper.fromHttpStatus(response.code, "MFA verification failed", response)
             }
-            val (organizationLevel, scope) = loginScopeOf(response)
-            return LoginResult(
-                mfaRequired = false,
-                user = buildUser(),
-                organizationLevel = organizationLevel,
-                scope = scope,
-            )
+            return adoptLogin(signIn, response)
         }
     }
 
@@ -967,38 +975,145 @@ class AxiamClient private constructor(
      */
     suspend fun refresh() {
         ensureOpen()
+        val askedUnder = session.sessionGeneration()
         decisionMemo.clear() // not onCredentialChange(): a refresh renews the same session
         val observed = session.refreshableAccessToken()
             ?: throw AuthError("no access token to refresh — call login() first")
-        refreshGuard.refreshIfNeeded(observed) { session.doHttpRefresh(actingTenant) }
+        refreshGuard.refreshIfNeeded(observed, askedUnder) { session.doHttpRefresh(actingTenant, askedUnder) }
     }
 
     /** `POST /api/v1/auth/logout` (§1) and clears in-memory session state. */
     suspend fun logout() {
         ensureOpen()
         onCredentialChange()
-        try {
-            sendLogout()
-        } finally {
-            session.signOut() // §9 rule 9: whatever the server answered
-            // §5.2 rule 1: forgets the previous principal's reach, so the next principal to sign in
-            // on this session is not refused (or wrongly allowed) on someone else's login.
-            principalReachGate = null
-        }
+        // §9 rule 9: the client is cleared first, whatever the server then answers, so that
+        // neither a slow answer nor a late one can touch what signs in next.
+        val departure = session.depart()
+        // §5.2 rule 1: forgets the previous principal's reach, so the next principal to sign in
+        // on this session is not refused (or wrongly allowed) on someone else's login.
+        principalReachGate = null
+        // A logout the caller cancels half way would leave the session alive at the server.
+        withContext(NonCancellable) { endAtServer(departure) }
     }
 
-    private suspend fun sendLogout() {
-        val access = session.cachedAccessToken()
-            ?: throw AuthError("no active session to log out")
-        val claims = SessionState.decodeUnverifiedClaims(access)
-        val jti = claims?.jti
-            ?: throw AuthError("access token has no session id (jti) to log out")
-
-        val body = buildJsonObject { put("session_id", jti) }
-        postJson(LOGOUT_PATH, body).use { response ->
+    /**
+     * Ends the departed session at the server. `POST /auth/logout` needs a valid access token:
+     * without one, or on a `401`, the session is refreshed once for this purpose alone. A refused
+     * refresh means the session is already over.
+     */
+    private suspend fun endAtServer(departure: Departure) {
+        var current = departure
+        var refreshed = false
+        val running = departure.inFlight
+        if (running != null) {
+            // never spend the same single-use refresh token twice
+            refreshed = true
+            current = renewedBy(departure, running, needed = !departure.usable) ?: return
+        } else if (!departure.usable && departure.canRefresh) {
+            refreshed = true
+            current = renewedBy(departure, refreshDetached(departure), needed = true) ?: return
+        }
+        var response = sendLogout(current)
+        try {
+            if (response.code == 401 && !refreshed && current.canRefresh) {
+                response.close()
+                current = renewedBy(current, refreshDetached(current), needed = true) ?: return
+                response = sendLogout(current)
+            }
             if (response.code >= 300) {
                 throw ErrorMapper.fromHttpStatus(response.code, "logout failed", response)
             }
+        } finally {
+            response.close()
+        }
+    }
+
+    /**
+     * The credentials to log out with after [refresh]: `null` if it was refused, so that nothing
+     * is left to end. A refresh that failed otherwise is reported, unless the access token held
+     * can still be used.
+     */
+    private suspend fun renewedBy(
+        departure: Departure,
+        refresh: Deferred<Departure.Answer>,
+        needed: Boolean,
+    ): Departure? {
+        val deadline = totalTimeoutMillis(httpClient)
+        val outcome = runCatching {
+            if (deadline == 0L) refresh.await() else withTimeout(deadline) { refresh.await() }
+        }
+        val answer = outcome.getOrElse {
+            if (needed) throw NetworkError("logout failed: the refresh it needs did not answer", it)
+            return departure
+        }
+        if (answer.status == 401) return null
+        val renewed = if (answer.status < 300) departure.renewedBy(answer) else null
+        if (renewed != null) return renewed
+        if (!needed) return departure
+        if (answer.status >= 300) {
+            throw ErrorMapper.fromHttpStatus(answer.status, "logout failed: refresh refused", null)
+        }
+        throw AuthError("logout failed: the refresh set no access token")
+    }
+
+    private suspend fun refreshDetached(departure: Departure): Deferred<Departure.Answer> {
+        val body = buildJsonObject {
+            put("tenant_id", departure.tenantId)
+            put("org_id", departure.orgId)
+        }
+        val request = detachedPost(SessionState.REFRESH_PATH, body, departure, departure.refreshCookies, null)
+        val answer = CompletableDeferred<Departure.Answer>()
+        try {
+            executeDetached(request).use {
+                answer.complete(
+                    Departure.Answer(
+                        it.code,
+                        Cookie.parseAll(it.request.url, it.headers),
+                        it.header("X-CSRF-Token"),
+                    ),
+                )
+            }
+        } catch (e: NetworkError) {
+            answer.completeExceptionally(e)
+        }
+        return answer
+    }
+
+    private suspend fun sendLogout(departure: Departure): Response {
+        val access = departure.access ?: throw AuthError("no active session to log out")
+        val jti = SessionState.decodeUnverifiedClaims(access)?.jti
+            ?: throw AuthError("access token has no session id (jti) to log out")
+        val body = buildJsonObject { put("session_id", jti) }
+        return executeDetached(detachedPost(LOGOUT_PATH, body, departure, departure.logoutCookies, access))
+    }
+
+    /** A logout's own request: every credential on it comes from [departure], none from the client. */
+    private fun detachedPost(
+        path: String,
+        body: JsonObject,
+        departure: Departure,
+        cookies: List<Cookie>,
+        bearer: String?,
+    ): Request {
+        val payload = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
+        val builder = Request.Builder()
+            .url(baseUrl + path)
+            .tag(Detached::class.java, Detached)
+            .header("X-Tenant-ID", session.tenantId())
+            .actingTenantHeader()
+            .post(OneShotBody(payload))
+        bearer?.let { builder.header("Authorization", "Bearer $it") }
+        departure.csrfToken?.let { builder.header("X-CSRF-Token", it) }
+        if (cookies.isNotEmpty()) builder.header("Cookie", cookies.joinToString("; ") { "${it.name}=${it.value}" })
+        return builder.build()
+    }
+
+    private suspend fun executeDetached(request: Request): Response = withContext(Dispatchers.IO) {
+        val client = httpClient.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+        try {
+            client.newCall(request).withTotalDeadline(client).execute()
+        } catch (e: IOException) {
+            throw NetworkError("request failed: ${e.message}", e)
         }
     }
 
@@ -1051,11 +1166,12 @@ class AxiamClient private constructor(
                     "so this is refused locally with no wire call (CONTRACT.md §6.1 rule 7)",
             )
         }
+        val signIn = session.beginSignIn()
         onCredentialChange()
         // Credential-free (rule 9's concern reaches this call too): a client
         // that held a prior cookie session must present the certificate
         // ALONE here, never the old session beside it.
-        postEmptyCredentialFree(DEVICE_AUTH_PATH).use { response ->
+        postEmptyCredentialFree(DEVICE_AUTH_PATH, signIn).use { response ->
             if (response.code != 200) {
                 if (response.code == 401) {
                     // §6.1 rule 8: every refusal is a 401 -> AuthError, and
@@ -1073,19 +1189,19 @@ class AxiamClient private constructor(
             }
             val wire = readJson(response)
             val accessToken = wire.str("access_token")
-            session.adoptDeviceToken(accessToken)
+            val result = DeviceAuthResult(
+                accessToken = Sensitive.of(accessToken),
+                tokenType = wire["token_type"]?.jsonPrimitive?.contentOrNull ?: "Bearer",
+                expiresIn = wire["expires_in"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
+            )
             // §6.1's device login completes a session without reporting the
             // principal's reach (it IS a service-account token, aud axiam:m2m,
             // and no `user` object comes back to read one from) — reset
             // rather than carry a PREVIOUS login's gate into it, matching
             // every other session-establishing call that reports no scope
             // (§5.2 rule 1, "For C-12" answer 5).
-            principalReachGate = null
-            return DeviceAuthResult(
-                accessToken = Sensitive.of(accessToken),
-                tokenType = wire["token_type"]?.jsonPrimitive?.contentOrNull ?: "Bearer",
-                expiresIn = wire["expires_in"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
-            )
+            session.adopt(signIn, accessToken) { principalReachGate = null }
+            return result
         }
     }
 
@@ -1164,6 +1280,7 @@ class AxiamClient private constructor(
      */
     suspend fun loginOpaque(usernameOrEmail: String, password: CharArray): LoginResult {
         ensureOpen()
+        val signIn = session.beginSignIn()
         onCredentialChange()
 
         Opaque.startLogin(password).use { exchange ->
@@ -1192,7 +1309,7 @@ class AxiamClient private constructor(
                 // AuthError is caught -- a NetworkError here is a KSF this
                 // build cannot perform, which no password endpoint can fix.
                 if (opaqueModeIsOptional(started)) {
-                    return login(usernameOrEmail, String(password))
+                    return login(usernameOrEmail, String(password), signIn)
                 }
                 throw failed
             }
@@ -1201,7 +1318,7 @@ class AxiamClient private constructor(
                 put("opaque_session", started["opaque_session"]?.jsonPrimitive?.content ?: "")
                 put("ke3", ke3)
             }
-            postJson(OPAQUE_LOGIN_FINISH_PATH, body).use { response ->
+            postSignIn(OPAQUE_LOGIN_FINISH_PATH, body, signIn).use { response ->
                 if (response.code != 200 && response.code != 202) {
                     throw ErrorMapper.fromHttpStatus(
                         response.code,
@@ -1213,13 +1330,7 @@ class AxiamClient private constructor(
                     val token = readJson(response)["challenge_token"]?.jsonPrimitive?.content ?: ""
                     return LoginResult(mfaRequired = true, challengeToken = Sensitive.of(token))
                 }
-                val (organizationLevel, scope) = loginScopeOf(response)
-                return LoginResult(
-                    mfaRequired = false,
-                    user = buildUser(),
-                    organizationLevel = organizationLevel,
-                    scope = scope,
-                )
+                return adoptLogin(signIn, response)
             }
         }
     }
@@ -1428,6 +1539,8 @@ class AxiamClient private constructor(
         // is one map lookup that always misses.
         val key = DecisionMemo.key(subjectId, resourceId, action, scope, actingTenant)
         decisionMemo.get(key)?.let { return it }
+        // §9 rule 8: the session this check belongs to, its retries included.
+        val askedUnder = session.sessionGeneration()
 
         val body = buildJsonObject {
             subjectId?.let { put("subject_id", it) }
@@ -1441,12 +1554,12 @@ class AxiamClient private constructor(
             enabled = retryEnabled,
             telemetry = telemetry,
             random = jitter,
-        ) { attempt -> sendCheck(body, "checkAccess", attempt) }
+        ) { attempt -> sendCheck(body, "checkAccess", attempt, SessionTag(askedUnder, attempt > 1)) }
 
         // Only a decision the server actually returned is memoized: reaching
         // here means success, so §17.1 rule 7's ban on caching a failure is
         // structural rather than a check that could be forgotten.
-        decisionMemo.put(key, result)
+        session.ifCurrent(askedUnder) { decisionMemo.put(key, result) }
         return result
     }
 
@@ -2178,7 +2291,6 @@ class AxiamClient private constructor(
      */
     private fun onCredentialChange() {
         decisionMemo.clear()
-        session.beginNewSession()
     }
 
     // ---- §24 WebAuthn / passkeys — the relying-party layer ---------------
@@ -2320,6 +2432,7 @@ class AxiamClient private constructor(
         response: String,
     ): LoginResult {
         ensureOpen()
+        val signIn = session.beginSignIn()
         onCredentialChange()
         val body = webauthnFinishBody(
             stateToken,
@@ -2330,17 +2443,11 @@ class AxiamClient private constructor(
                 "credential_name" to credentialName,
             ),
         )
-        postRawJsonCredentialFree(WEBAUTHN_SETUP_REGISTER_FINISH_PATH, body).use { http ->
+        postRawJsonCredentialFree(WEBAUTHN_SETUP_REGISTER_FINISH_PATH, body, signIn).use { http ->
             if (http.code != 200) {
                 throw setupRegisterError(http, "webauthnSetupRegisterFinish")
             }
-            val (organizationLevel, scope) = loginScopeOf(http)
-            return LoginResult(
-                mfaRequired = false,
-                user = buildUser(),
-                organizationLevel = organizationLevel,
-                scope = scope,
-            )
+            return adoptLogin(signIn, http)
         }
     }
 
@@ -2424,32 +2531,29 @@ class AxiamClient private constructor(
         ensureOpen()
         // §17.1 rule 9 / §24.3 rule 4: memo entries are keyed by subject, and
         // this call changes the subject.
+        val signIn = session.beginSignIn()
         onCredentialChange()
 
         val body = webauthnFinishBody(stateToken, response, operation)
-        postRawJson(path, body).use { http ->
+        postRawJson(path, body, signIn).use { http ->
             if (http.code != 200) {
                 throw ErrorMapper.fromHttpStatus(http.code, "$operation failed", http)
             }
+            val wire = readJson(http)
+            val result = WebauthnLoginResult(
+                accessToken = Sensitive.of(wire.str("access_token")),
+                refreshToken = Sensitive.of(wire.str("refresh_token")),
+                sessionId = UUID.fromString(wire.str("session_id")),
+                expiresIn = wire["expires_in"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
+            )
             // §5.2 rule 1's "For C-12" answer 5: a plain WebAuthn login
             // completes a session without reporting `organization_level`
             // (unlike `login`/`verifyMfa`/OPAQUE/the MFA-setup completion,
             // which all read a `user` object through `loginScopeOf`) — reset
             // to "nothing known" rather than carry the PREVIOUS principal's
             // gate into a session that may not be the same principal.
-            principalReachGate = null
-            // CONTRACT 1.52 N4.4 (C-12): a plain WebAuthn authentication is
-            // also a later session-establishing call, reached only here on
-            // success — replace any device token a prior authenticateDevice()
-            // had adopted.
-            session.clearDeviceToken()
-            val wire = readJson(http)
-            return WebauthnLoginResult(
-                accessToken = Sensitive.of(wire.str("access_token")),
-                refreshToken = Sensitive.of(wire.str("refresh_token")),
-                sessionId = UUID.fromString(wire.str("session_id")),
-                expiresIn = wire["expires_in"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
-            )
+            session.adopt(signIn) { principalReachGate = null }
+            return result
         }
     }
 
@@ -2665,22 +2769,17 @@ class AxiamClient private constructor(
      */
     suspend fun mfaSetupConfirm(setupToken: Sensitive<String>, totpCode: String): LoginResult {
         ensureOpen()
+        val signIn = session.beginSignIn()
         onCredentialChange()
         val body = buildJsonObject {
             put("setup_token", setupToken.expose())
             put("totp_code", totpCode)
         }
-        postJson(MFA_SETUP_CONFIRM_PATH, body).use { http ->
+        postSignIn(MFA_SETUP_CONFIRM_PATH, body, signIn).use { http ->
             if (http.code != 200) {
                 throw ErrorMapper.fromHttpStatus(http.code, "mfaSetupConfirm failed", http)
             }
-            val (organizationLevel, scope) = loginScopeOf(http)
-            return LoginResult(
-                mfaRequired = false,
-                user = buildUser(),
-                organizationLevel = organizationLevel,
-                scope = scope,
-            )
+            return adoptLogin(signIn, http)
         }
     }
 
@@ -3001,10 +3100,15 @@ class AxiamClient private constructor(
 
     // ---- shared HTTP mechanics ------------------------------------------
 
-    private suspend fun sendCheck(body: JsonObject, operation: String, attempt: Int): AccessResult {
+    private suspend fun sendCheck(
+        body: JsonObject,
+        operation: String,
+        attempt: Int,
+        sent: SessionTag,
+    ): AccessResult {
         val span = telemetry.startRequest(operation, "POST", CHECK_PATH, attempt)
         val response = try {
-            postWithRefresh(CHECK_PATH, body)
+            postWithRefresh(CHECK_PATH, body, sent)
         } catch (e: Throwable) {
             span.end(null, TelemetryEvent.Outcome.FAILURE)
             throw e
@@ -3032,10 +3136,14 @@ class AxiamClient private constructor(
      * refresh (§9) and retries exactly once. The refresh path is never retried
      * (§9.3).
      */
-    private suspend fun postWithRefresh(path: String, body: JsonObject): Response {
+    private suspend fun postWithRefresh(
+        path: String,
+        body: JsonObject,
         // §9 rule 8: the session this request belongs to, read before it is sent.
-        val sentUnder = session.sessionGeneration()
-        val first = postJson(path, body)
+        sent: SessionTag = SessionTag(session.sessionGeneration(), false),
+    ): Response {
+        val sentUnder = sent.generation
+        val first = postJson(path, body, sent)
         // §6.1 rule 8: a device token has no refresh token, so a 401 on it is
         // surfaced as-is (AuthError, via the caller's own error mapping) —
         // never a refresh attempt, even if a stale cookie session happens to
@@ -3045,12 +3153,14 @@ class AxiamClient private constructor(
             // A login, logout or close since the send: no refresh, no replay.
             if (observed != null && session.sessionGeneration() == sentUnder) {
                 first.close()
-                refreshGuard.refreshIfNeeded(observed) { session.doHttpRefresh(actingTenant) }
+                refreshGuard.refreshIfNeeded(observed, sentUnder) {
+                    session.doHttpRefresh(actingTenant, sentUnder)
+                }
                 // Compared again after any wait for the refresh, immediately before the replay.
                 if (session.sessionGeneration() != sentUnder) {
                     throw AuthError("the session changed while the call was in flight; it is not repeated")
                 }
-                return postJson(path, body)
+                return postJson(path, body, SessionTag(sentUnder, true))
             }
         }
         return first
@@ -3068,11 +3178,26 @@ class AxiamClient private constructor(
      * for login/refresh/logout, which have nothing to gate on before a session
      * exists anyway.
      */
-    private suspend fun postJson(path: String, body: JsonObject): Response = withContext(Dispatchers.IO) {
+    private suspend fun postJson(path: String, body: JsonObject, sent: SessionTag? = null): Response {
         val payload = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
-        val request = Request.Builder().url(baseUrl + path).actingTenantHeader().post(payload).build()
+        val request = Request.Builder().url(baseUrl + path).actingTenantHeader().post(payload)
+        sent?.let { request.tag(SessionTag::class.java, it) }
+        return send(request.build())
+    }
+
+    /** A sign-in: its cookies are held in [signIn], and a total deadline bounds it. */
+    private suspend fun postSignIn(path: String, body: JsonObject, signIn: SignIn): Response {
+        val payload = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
+        val request = Request.Builder().url(baseUrl + path).actingTenantHeader().post(payload)
+            .tag(SignIn::class.java, signIn)
+        return send(request.build())
+    }
+
+    private suspend fun send(request: Request): Response = withContext(Dispatchers.IO) {
         try {
-            httpClient.newCall(request).execute()
+            val call = httpClient.newCall(request)
+            if (request.tag(SignIn::class.java) != null) call.withTotalDeadline(httpClient)
+            call.execute()
         } catch (e: IOException) {
             throw NetworkError("request failed: ${e.message}", e)
         }
@@ -3108,18 +3233,15 @@ class AxiamClient private constructor(
      * concern applies to this call too — a client that had a prior cookie
      * session must present the certificate alone, not the old session beside it.
      */
-    private suspend fun postEmptyCredentialFree(path: String): Response = withContext(Dispatchers.IO) {
+    private suspend fun postEmptyCredentialFree(path: String, signIn: SignIn): Response {
         val request = Request.Builder()
             .url(baseUrl + path)
             .header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
             .actingTenantHeader()
             .post(ByteArray(0).toRequestBody(null))
+            .tag(SignIn::class.java, signIn)
             .build()
-        try {
-            httpClient.newCall(request).execute()
-        } catch (e: IOException) {
-            throw NetworkError("request failed: ${e.message}", e)
-        }
+        return send(request)
     }
 
     /**
@@ -3140,7 +3262,28 @@ class AxiamClient private constructor(
     private data class LoginScope(
         val organizationLevel: Boolean,
         val scope: PrincipalScope?,
+        val gate: PrincipalReachGate,
+        val principalTenantId: UUID? = null,
     )
+
+    /**
+     * Completes a sign-in that reports a `user`: the response is read in full first, and only then
+     * does it replace the session, in one step (§9 rule 8).
+     */
+    private fun adoptLogin(signIn: SignIn, response: Response): LoginResult {
+        val login = loginScopeOf(response)
+        val user = buildUser(signIn.accessToken)
+        session.adopt(signIn) {
+            principalReachGate = login.gate
+            login.principalTenantId?.let { principalTenantId = it }
+        }
+        return LoginResult(
+            mfaRequired = false,
+            user = user,
+            organizationLevel = login.organizationLevel,
+            scope = login.scope,
+        )
+    }
 
     /**
      * Reads [LoginScope] off a completed login response and caches the principal
@@ -3151,24 +3294,14 @@ class AxiamClient private constructor(
      * unknown, and that is the whole point of the field.
      */
     private fun loginScopeOf(response: Response): LoginScope {
-        // CONTRACT 1.52 N4.4 (C-12): every caller of this function is a later
-        // session-establishing call (login, verifyMfa, an OPAQUE finish, the
-        // MFA-setup and WebAuthn-setup completions) reached ONLY on success
-        // (its 200 check runs first) — so a device token adopted by a prior
-        // authenticateDevice() is replaced here, never proactively before the
-        // wire call, matching N4.2 for the call that IS the device login.
-        session.clearDeviceToken()
         val user = readJson(response)["user"]?.jsonObject
-            ?: run {
-                // §5.2 rule 1: `organizationLevel` is always answered (`false`
-                // against a server too old to report it), so the acting-tenant
-                // gate can always be set here too — it is not the "session
-                // completed with no user object" case rule 5 means (that is
-                // [webauthnFinish]'s plain login, which never reaches
-                // `loginScopeOf` at all).
-                principalReachGate = PrincipalReachGate(organizationLevel = false, reachableTenantIds = null)
-                return LoginScope(false, null)
-            }
+            // §5.2 rule 1: `organizationLevel` is always answered (`false`
+            // against a server too old to report it), so the acting-tenant
+            // gate can always be set here too — it is not the "session
+            // completed with no user object" case rule 5 means (that is
+            // [webauthnFinish]'s plain login, which never reaches
+            // `loginScopeOf` at all).
+            ?: return LoginScope(false, null, PrincipalReachGate(organizationLevel = false, reachableTenantIds = null))
 
         val organizationLevel =
             user["organization_level"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -3186,18 +3319,19 @@ class AxiamClient private constructor(
         // §5.2 rule 1: this client now holds a login result, so [actingTenant]
         // gates on what it reported — set on every success, not only the
         // branch below that also fills [PrincipalScope].
-        principalReachGate = PrincipalReachGate(organizationLevel, reachable)
+        val gate = PrincipalReachGate(organizationLevel, reachable)
 
         if (acting == null && principal == null && principalSlug == null &&
             orgId == null && reachable == null
         ) {
-            return LoginScope(organizationLevel, null)
+            return LoginScope(organizationLevel, null, gate)
         }
 
-        principalTenantId = principal
         return LoginScope(
             organizationLevel,
             PrincipalScope(acting, principal, principalSlug, orgId, reachable),
+            gate,
+            principal,
         )
     }
 
@@ -3206,8 +3340,8 @@ class AxiamClient private constructor(
         this[name]?.jsonPrimitive?.contentOrNull
             ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
 
-    private fun buildUser(): AxiamUser {
-        val access = session.cachedAccessToken()
+    private fun buildUser(token: String?): AxiamUser {
+        val access = token
             ?: throw AuthError("login succeeded but no access token was set")
         val claims = SessionState.decodeUnverifiedClaims(access)
         if (claims?.sub == null || claims.tenantId == null) {
@@ -3220,27 +3354,27 @@ class AxiamClient private constructor(
      * POST a body that is already JSON **text**, so the caller's bytes reach
      * the wire unmodified (§24.0).
      */
-    private suspend fun postRawJson(path: String, body: String): Response = withContext(Dispatchers.IO) {
+    private suspend fun postRawJson(path: String, body: String, signIn: SignIn? = null): Response {
         val request = Request.Builder().url(baseUrl + path).actingTenantHeader()
-            .post(body.toRequestBody(JSON_MEDIA)).build()
-        try {
-            httpClient.newCall(request).execute()
-        } catch (e: IOException) {
-            throw NetworkError("request failed: ${e.message}", e)
-        }
+            .post(body.toRequestBody(JSON_MEDIA))
+        signIn?.let { request.tag(SignIn::class.java, it) }
+        return send(request.build())
     }
 
     /** As [postRawJson], with the same credential suppression as [postJsonCredentialFree]. */
-    private suspend fun postRawJsonCredentialFree(path: String, body: String): Response =
+    private suspend fun postRawJsonCredentialFree(path: String, body: String, signIn: SignIn? = null): Response =
         withContext(Dispatchers.IO) {
             val request = Request.Builder()
                 .url(baseUrl + path)
                 .header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
                 .actingTenantHeader()
                 .post(body.toRequestBody(JSON_MEDIA))
+                .apply { signIn?.let { tag(SignIn::class.java, it) } }
                 .build()
             try {
-                httpClient.newCall(request).execute()
+                val call = httpClient.newCall(request)
+                if (signIn != null) call.withTotalDeadline(httpClient)
+                call.execute()
             } catch (e: IOException) {
                 throw NetworkError("request failed: ${e.message}", e)
             }

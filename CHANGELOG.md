@@ -24,6 +24,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A sign-in of any kind becomes the session in one step, once its response has been read: cookies,
+  CSRF token, device token, principal reach and decision memo change together. A response that cannot
+  be read, or an MFA challenge, leaves the earlier session as it was, and a sign-in overtaken by
+  `logout()` or `close()` signs nothing in and throws `AuthError`.
+- A response that arrives after the session changed stores no cookie and no CSRF token, a refresh
+  made for an earlier session is not sent, and a decision asked under one session is not remembered
+  for the next. A settled refresh never answers an explicit `refresh()`.
+- `logout()` clears the client before it sends. When the access token has expired, or the logout is
+  answered `401`, it refreshes once for that purpose alone and logs out with the new token, so the
+  session ends at the server; a refused refresh means it already has. A refresh already in flight is
+  waited for, not repeated. Before, an expired access cookie made `logout()` throw and left the server
+  session alive.
+- The transport no longer re-sends a refresh or a logout on a fresh connection: a single-use refresh
+  token sent twice reads as theft.
+- A refresh of an earlier session that fails gives its callers `AuthError`, as a successful one does.
+- Sign-in, refresh and logout have a whole-call deadline (the connect, read and write timeouts
+  together, unless a call timeout is set), so a body that trickles in cannot hold callers for ever.
 - Manifest `plan` and `apply` refuse, before writing anything, a resource for which the server holds
   two resources of that name under that parent; before, the first one listed was taken (§27.6 rule 2).
   **Upgrade:** rename or remove the duplicate.
