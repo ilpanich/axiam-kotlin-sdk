@@ -839,9 +839,11 @@ class SessionMatrixTest {
                 val leader = launch(Dispatchers.IO) { client.refresh() }
                 if (beforeSend) assertTrue(held.created.await(10, TimeUnit.SECONDS)) else gate!!.await()
                 var waiterFailure: Throwable? = null
+                var waiterSucceeded = false
                 val waiter = launch(Dispatchers.IO) {
                     try {
                         client.refresh()
+                        waiterSucceeded = true
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -854,6 +856,8 @@ class SessionMatrixTest {
                 leader.join()
                 waiter.join()
                 assertNull(waiterFailure, "the others failed (variant $variant)")
+                // a waiter handed the leader's CancellationException would end silently
+                if (cancelTheLeader) assertTrue(waiterSucceeded, "the waiter got no outcome (variant $variant)")
                 assertEquals(1, server.count(REFRESH), "variant $variant")
                 client.refresh()
             }
