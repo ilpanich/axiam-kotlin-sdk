@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- No redirect is followed for any request other than `GET` or `HEAD`, the authorization checks and
+  a `301`, `302` or `303` answer included.
 - A sign-in answered `200` without a live `axiam_access` cookie (SSO and WebAuthn completions
   included) fails with `AuthError` and leaves the previous session as it was.
 - `mfaEnroll`, `webauthnRegisterStart`, `opaqueEnrollment`, `resendVerification`,

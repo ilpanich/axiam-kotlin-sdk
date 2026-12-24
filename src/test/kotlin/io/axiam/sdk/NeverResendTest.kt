@@ -61,6 +61,8 @@ class NeverResendTest {
     /** Reads the request whose path ends with the armed suffix and then drops the connection. */
     private class Server : Dispatcher() {
         val armed = AtomicReference<String?>()
+        /** What the armed path answers instead of dropping the connection, when set. */
+        @Volatile var status: Int? = null
         val requests = CopyOnWriteArrayList<RecordedRequest>()
         @Volatile var base = ""
 
@@ -76,7 +78,12 @@ class NeverResendTest {
             requests.add(request)
             val suffix = armed.get()
             if (suffix != null && path.endsWith(suffix)) {
-                return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                val code = status
+                    ?: return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                val refusal = MockResponse().setResponseCode(code)
+                if (code == 503) refusal.addHeader("Retry-After", "0")
+                if (code < 400) refusal.addHeader("Location", request.requestUrl.toString())
+                return refusal
             }
             return when {
                 path == "/.well-known/openid-configuration" -> MockResponse().setBody(
@@ -210,7 +217,29 @@ class NeverResendTest {
     }
 
     @Test
-    fun aRequestTheServerReadAndDroppedIsNotSentAgain() {
+    fun aRequestTheServerReadAndDroppedIsNotSentAgain() = assertEachIsReceivedOnce(null)
+
+    @Test
+    fun anAnswerTheTransportWouldFollowDoesNotSendTheRequestAgain() {
+        for (status in listOf(301, 302, 303, 307, 308, 408, 503)) assertEachIsReceivedOnce(status)
+    }
+
+    @Test
+    fun aPostedCheckFollowsNoRedirectEither() {
+        for (status in listOf(302, 307)) {
+            val client = client()
+            runBlocking { client.login("u@example.com", "pw") }
+            server.requests.clear()
+            server.status = status
+            server.armed.set("/authz/check")
+            runCatching { runBlocking { client.can("read", ID) } }
+            server.armed.set(null)
+            assertEquals(1, server.requests.size, "status $status")
+            client.close()
+        }
+    }
+
+    private fun assertEachIsReceivedOnce(status: Int?) {
         val received = mutableListOf<String>()
         val expected = mutableListOf<String>()
         operations().forEachIndexed { n, operation ->
@@ -220,6 +249,7 @@ class NeverResendTest {
                 client.can("read", ID) // leaves a pooled connection
             }
             server.requests.clear()
+            server.status = status
             server.armed.set(operation.path)
             val failure = runCatching { runBlocking { operation.call(client) } }.exceptionOrNull()
             server.armed.set(null)
@@ -228,7 +258,8 @@ class NeverResendTest {
             received.add("#$n ${operation.path} x$count" + if (count == 0) " ($failure)" else "")
             client.close()
         }
-        assertEquals(expected.joinToString("\n"), received.joinToString("\n"))
+        server.status = null
+        assertEquals(expected.joinToString("\n"), received.joinToString("\n"), "status $status")
     }
 
     @Test

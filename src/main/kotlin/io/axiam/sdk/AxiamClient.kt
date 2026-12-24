@@ -22,6 +22,7 @@ import io.axiam.sdk.internal.AuthHeaderInterceptor
 import io.axiam.sdk.internal.GuardPolicy
 import io.axiam.sdk.internal.JwksVerifier
 import io.axiam.sdk.internal.PresentedProofs
+import io.axiam.sdk.internal.NoRedirects
 import io.axiam.sdk.internal.NoSessionCredentialsNetworkInterceptor
 import io.axiam.sdk.internal.RefreshGuard
 import io.axiam.sdk.internal.RevocationFeed
@@ -336,6 +337,7 @@ class AxiamClient private constructor(
                     // living beside the rest of AuthHeaderInterceptor's logic.
                     .addNetworkInterceptor(NoSessionCredentialsNetworkInterceptor())
                     .addNetworkInterceptor(session::guardSessionCookies)
+                    .addNetworkInterceptor(NoRedirects)
                     .build()
                 session.attachHttpClient(httpClient)
 
