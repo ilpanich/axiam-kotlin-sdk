@@ -99,7 +99,7 @@ class GuardPolicyTest {
         """[{"resource_id":"$listed","resource_scopes":"read","exp":1}]""",
         """[{"resource_id":"$listed","resource_scopes":[1],"exp":1}]""",
         """[{"resource_id":"$listed","resource_scopes":[],"exp":"1"}]""",
-        """[{"resource_id":"$listed","resource_scopes":[],"exp":1.5}]""",
+        """[{"resource_id":"$listed","resource_scopes":[],"exp":-1}]""",
     )
 
     private fun install(client: AxiamClient, resourceMetadataUrl: String? = null) = testApplication {
@@ -275,5 +275,14 @@ class GuardPolicyTest {
             assertEquals(HttpStatusCode.Forbidden, fetch(path, permissions).status, permissions)
         }
         assertEquals(0, checks.get())
+    }
+
+    @Test
+    fun `a malformed audience list does not fall back to the single value`() {
+        for (acceptAny in listOf(false, true)) {
+            val policy = io.axiam.sdk.internal.GuardPolicy("axiam:user", listOf("", "axiam:m2m"), acceptAny, false)
+            assertEquals(emptySet<String>(), policy.audiences)
+            assertThrows(ValidationError::class.java) { policy.requireAudienceDecision("test") }
+        }
     }
 }

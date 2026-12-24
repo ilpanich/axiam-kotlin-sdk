@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A blank value in `expectedAudiences` no longer falls back to `expectedAudience`: the list counts
+  as not configured and the guard refuses to start.
 - **Breaking.** A guard states its audience (H-059). `install(AxiamAuthentication)` and
   `AxiamClient.verifySession` throw `ValidationError` unless exactly one of an expected audience and
   `acceptAnyTenantAudience()` is set; before, a guard with neither admitted a token issued for any

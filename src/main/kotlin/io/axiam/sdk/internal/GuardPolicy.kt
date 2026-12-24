@@ -22,8 +22,11 @@ internal class GuardPolicy(
     private val fromSeveral: Set<String>? =
         several?.takeIf { list -> list.isNotEmpty() && list.none { it.isBlank() } }?.toSet()
 
+    // A list with a blank member hides a setting that is missing: nothing stands in for it.
+    private val malformed: Boolean = several?.any { it.isBlank() } == true
+
     /** The configured audiences; empty when none is. */
-    val audiences: Set<String> = fromSeveral ?: fromSingle.orEmpty()
+    val audiences: Set<String> = if (malformed) emptySet() else fromSeveral ?: fromSingle.orEmpty()
 
     /**
      * Refuses anything but exactly one decision about `aud`.
@@ -32,6 +35,13 @@ internal class GuardPolicy(
      * @throws ValidationError naming both options
      */
     fun requireAudienceDecision(operation: String) {
+        if (malformed) {
+            refuse(
+                operation,
+                "expectedAudiences holds a blank value, so no audience is configured: set exactly one of " +
+                    "expectedAudience (or expectedAudiences) and acceptAnyTenantAudience",
+            )
+        }
         if (fromSingle != null && fromSeveral != null && fromSingle != fromSeveral) {
             refuse(operation, "expectedAudience and expectedAudiences name different audiences")
         }
