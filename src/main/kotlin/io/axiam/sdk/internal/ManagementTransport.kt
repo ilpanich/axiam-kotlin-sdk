@@ -9,6 +9,7 @@ import io.axiam.sdk.errors.NotFoundError
 import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.telemetry.TelemetryEvent
 import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -91,8 +92,11 @@ class ManagementTransport internal constructor(
         // that look idempotent. certificates.generate twice mints two
         // certificates; directory.update (the surface's first PATCH) is a write
         // like any other.
+        // §9 rule 8: a retry, or a later request of one operation, is not sent for another session.
+        val tag = coroutineContext[OperationPin]?.tag(sessionState)
+            ?: SessionTag(sessionState.sessionGeneration(), false)
         if (method != "GET") {
-            return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty)
+            return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty, tag)
         }
         return Retry.withRetry(
             operation = operation,
@@ -101,7 +105,10 @@ class ManagementTransport internal constructor(
             // A rejected body is not a transient fault: the same bytes earn the
             // same refusal, three times as slowly.
             retryable = { it !is ValidationError },
-        ) { n -> attempt(operation, method, pathTemplate, path, query, body, n, untypedWhenEmpty) }
+        ) { n ->
+            val sent = if (n == 1) tag else SessionTag(tag.generation, true)
+            attempt(operation, method, pathTemplate, path, query, body, n, untypedWhenEmpty, sent)
+        }
     }
 
     /**
@@ -135,6 +142,7 @@ class ManagementTransport internal constructor(
         body: String?,
         attemptNumber: Int,
         untypedWhenEmpty: Boolean,
+        session: SessionTag,
     ): JsonElement? {
         val url = (baseUrl + path).toHttpUrlOrNull()?.newBuilder()
             ?: throw NetworkError("$operation: could not build a URL for $path")
@@ -146,7 +154,7 @@ class ManagementTransport internal constructor(
             }
         }
 
-        val request = Request.Builder().url(url.build())
+        val request = Request.Builder().url(url.build()).tag(SessionTag::class.java, session)
         // §5.2 rule 1: every §27 management request carries the acting tenant
         // when this handle has one, beside §5's X-Tenant-ID (already added by
         // AuthHeaderInterceptor on the shared httpClient).

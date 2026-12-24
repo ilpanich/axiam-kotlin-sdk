@@ -119,6 +119,8 @@ internal class OidcSupport(
     private val telemetry: io.axiam.sdk.internal.TelemetryDispatcher = io.axiam.sdk.internal.TelemetryDispatcher(),
     /** §16 jitter draw for `cibaPoll`, injectable for tests. */
     private val jitter: () -> Double = { kotlin.random.Random.Default.nextDouble() },
+    // Throws once the client has been closed: a polling loop stops with it.
+    private val ensureOpen: () -> Unit = {},
 ) {
     private val discoveryTtlMs: Long = discoveryTtlMs.coerceAtLeast(MIN_DISCOVERY_TTL_MS)
     private val clockSkewSec: Int = OidcIdToken.resolveClockSkewSec(clockSkewSecInput)
@@ -1261,6 +1263,7 @@ internal class OidcSupport(
             // The in-poll waits sleep on the injected clock inside the loop (C164-48).
             sleep = { wait -> if (clock != null) clock.sleep(java.time.Duration.ofMillis(wait.inWholeMilliseconds)) else delay(wait) },
         ) { _ ->
+            ensureOpen()
             trace.lastStatus = null
             postToken(configuration, form, params.tenantId, withoutSession = true, devicePoll = true, trace = trace)
         }
@@ -1344,6 +1347,7 @@ internal class OidcSupport(
                 )
             }
             clock.sleep(java.time.Duration.ofSeconds(waitSeconds))
+            ensureOpen()
 
             try {
                 return devicePoll(
@@ -1528,6 +1532,7 @@ internal class OidcSupport(
             // NetworkError whatever its body (below).
             retryable = { trace.lastStatus.let { it == null || io.axiam.sdk.internal.Retry.isRetryableStatus(it) } },
         ) { _ ->
+            ensureOpen()
             trace.lastStatus = null
             val request = Request.Builder().url(url).post(form).build()
             val response = executeOAuth2Post(request, trace)
@@ -1580,6 +1585,7 @@ internal class OidcSupport(
                 )
             }
             clock.sleep(wait)
+            ensureOpen()
             val trace = PollTrace()
             try {
                 return cibaPollTracked(

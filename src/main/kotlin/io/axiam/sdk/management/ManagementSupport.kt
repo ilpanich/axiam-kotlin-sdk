@@ -1,5 +1,6 @@
 package io.axiam.sdk.management
 
+import io.axiam.sdk.internal.OperationPin
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.internal.ManagementTransport
@@ -259,7 +260,11 @@ internal object ManagementSupport {
      * even when `total` disagrees, so a misreporting server costs one wasted
      * request rather than an unbounded loop.
      */
-    suspend fun <T> collectPages(start: PageRequest?, fetch: suspend (PageRequest) -> Page<T>): List<T> {
+    suspend fun <T> collectPages(start: PageRequest?, fetch: suspend (PageRequest) -> Page<T>): List<T> =
+        // §9 rule 8: every page is read under the session that asked for the first.
+        OperationPin.pinned { walk(start, fetch) }
+
+    private suspend fun <T> walk(start: PageRequest?, fetch: suspend (PageRequest) -> Page<T>): List<T> {
         var request = start ?: PageRequest.first()
         val out = mutableListOf<T>()
         while (true) {

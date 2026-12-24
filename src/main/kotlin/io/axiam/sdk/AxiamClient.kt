@@ -340,6 +340,7 @@ class AxiamClient private constructor(
                 session.attachHttpClient(httpClient)
 
                 val telemetry = TelemetryDispatcher(b.telemetryHook)
+                val closed = java.util.concurrent.atomic.AtomicBoolean(false)
                 val decisionMemo = DecisionMemo(b.decisionMemoTtl.toKotlinDuration())
                 // §17.1 rule 9: whatever stores new credentials clears the memo with it.
                 session.onCredentialsChanged { decisionMemo.clear() }
@@ -382,6 +383,11 @@ class AxiamClient private constructor(
                     retryEnabled = b.retryEnabled,
                     telemetry = telemetry,
                     jitter = b.jitterSource,
+                    ensureOpen = {
+                        if (closed.get()) {
+                            throw NetworkError("client is closed: this AxiamClient was shut down with close()")
+                        }
+                    },
                 )
 
                 return Core(
@@ -404,7 +410,7 @@ class AxiamClient private constructor(
                     decisionMemo = decisionMemo,
                     telemetry = telemetry,
                     jitter = b.jitterSource,
-                    closed = java.util.concurrent.atomic.AtomicBoolean(false),
+                    closed = closed,
                     principalTenantId = java.util.concurrent.atomic.AtomicReference(null),
                     principalReachGate = principalReachGateRef,
                     presentsClientCertificate = b.clientCertPem != null,

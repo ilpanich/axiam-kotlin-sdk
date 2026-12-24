@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A retry, and an operation of several requests (`listAll`, manifest `plan`/`apply`), sends nothing
+  more once a login, logout or close has happened; the caller gets `AuthError` (`apply` reports the
+  step as failed and stops). A device-grant or CIBA loop sends nothing after `close()`.
 - A sign-in of any kind becomes the session in one step, once its response has been read: cookies,
   CSRF token, device token, principal reach and decision memo change together. A response that cannot
   be read, or an MFA challenge, leaves the earlier session as it was, and a sign-in overtaken by

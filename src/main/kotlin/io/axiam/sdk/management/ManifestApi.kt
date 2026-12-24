@@ -1,5 +1,6 @@
 package io.axiam.sdk.management
 
+import io.axiam.sdk.internal.OperationPin
 import io.axiam.sdk.errors.ConflictError
 import io.axiam.sdk.errors.FieldError
 import io.axiam.sdk.errors.NetworkError
@@ -200,7 +201,11 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
      * @throws ValidationError if the manifest is unreconcilable, including an
      *   ambiguous service-account name (§27.6.1 item 3)
      */
-    suspend fun plan(manifest: ManagementManifest): ManagementPlan {
+    suspend fun plan(manifest: ManagementManifest): ManagementPlan =
+        // §9 rule 8: the whole operation belongs to the session that started it.
+        OperationPin.pinned { planPinned(manifest) }
+
+    private suspend fun planPinned(manifest: ManagementManifest): ManagementPlan {
         ManifestValidation.validate(manifest)
         val steps = derive(manifest, read(manifest), Resolved())
         return ManagementPlan(steps.map { it.action })
@@ -220,7 +225,10 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
      * @throws ValidationError if the manifest is unreconcilable, or would create a
      *   user with no password
      */
-    suspend fun apply(manifest: ManagementManifest): ApplyReport {
+    suspend fun apply(manifest: ManagementManifest): ApplyReport =
+        OperationPin.pinned { applyPinned(manifest) }
+
+    private suspend fun applyPinned(manifest: ManagementManifest): ApplyReport {
         ManifestValidation.validate(manifest)
         val resolved = Resolved()
         val steps = derive(manifest, read(manifest), resolved)

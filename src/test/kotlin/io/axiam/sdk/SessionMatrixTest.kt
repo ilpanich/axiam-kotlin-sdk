@@ -5,11 +5,18 @@ import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.internal.RefreshGuard
 import io.axiam.sdk.internal.SessionState
 import io.axiam.sdk.internal.TokenPair
+import io.axiam.sdk.management.ManagementManifest
+import io.axiam.sdk.oidc.CibaAwaitParams
+import io.axiam.sdk.oidc.CibaClock
+import io.axiam.sdk.oidc.CibaInitiateResponse
+import io.axiam.sdk.oidc.DeviceLoginParams
+import io.axiam.sdk.oidc.OidcTestKit
 import io.axiam.sdk.oidc.SsoCompleteHandoffParams
 import io.axiam.sdk.oidc.SsoCompleteOauth2Params
 import io.axiam.sdk.oidc.SsoCompleteParams
 import io.axiam.sdk.opaque.installFakeOpaque
 import io.axiam.sdk.opaque.resetOpaque
+import io.axiam.sdk.telemetry.TelemetryEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -25,6 +32,7 @@ import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HeldCertificate
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -32,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import java.time.Duration
+import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -41,6 +50,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -670,6 +680,72 @@ class SessionMatrixTest {
         client.close()
     }
 
+    // ---- row 12 ----
+
+    private fun page(id: String) = MockResponse().setBody(
+        "{\"items\":[{\"id\":\"$id\",\"action\":\"x:$id\",\"description\":\"d\",\"tenant_id\":\"$TENANT\"," +
+            "\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\"}]," +
+            "\"total\":3,\"offset\":0,\"limit\":1}",
+    )
+
+    private val manifest = ManagementManifest(
+        permissions = listOf(
+            ManagementManifest.PermissionSpec("p1", "things:read", "read"),
+            ManagementManifest.PermissionSpec("p2", "things:write", "write"),
+        ),
+    )
+
+    @Test
+    fun row12_anOperationOfSeveralRequestsStopsAtASessionChange() {
+        val permissions = "/api/v1/permissions"
+        val operations = mapOf<String, suspend (AxiamClient) -> Any?>(
+            "listAll" to { c -> c.management().permissions().listAll() },
+            "plan" to { c -> c.management().manifest().plan(manifest) },
+            "apply" to { c -> c.management().manifest().apply(manifest) },
+        )
+        for ((name, operation) in operations) {
+            for (logout in listOf(false, true)) {
+                server.requests.clear()
+                val client = signedInAsA()
+                val gate = server.hold(permissions)
+                gate.answer = page(RESOURCE)
+                val running = bg { operation(client) }
+                gate.await()
+                if (logout) run { client.logout() } else signInAsB(client)
+                gate.release()
+
+                assertTrue(failureOf(running) is AuthError, "$name logout=$logout ${failureOf(running)}")
+                assertEquals(1, server.count(permissions), "$name logout=$logout")
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun row12_anApplyStopsBeforeItsNextWrite() {
+        val permissions = "/api/v1/permissions"
+        val client = signedInAsA()
+        val empty = MockResponse().setBody("{\"items\":[],\"total\":0,\"offset\":0,\"limit\":1}")
+        server.answerOnce(permissions, empty)
+        val read = server.hold(permissions) // the listing
+        read.answer = empty
+        val first = bg { client.management().manifest().apply(manifest) }
+        read.await()
+        val write = server.hold(permissions)
+        write.answer = MockResponse().setResponseCode(201).setBody(
+            "{\"id\":\"$RESOURCE\",\"action\":\"things:read\",\"description\":\"read\",\"tenant_id\":\"$TENANT\"," +
+                "\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\"}",
+        )
+        read.release()
+        write.await()
+        signInAsB(client)
+        write.release()
+        failureOf(first)
+
+        assertEquals(1, server.requests.count { it.method == "POST" && it.requestUrl!!.encodedPath == permissions }, "the apply went on as B")
+        client.close()
+    }
+
     // ---- row 13 ----
 
     private fun awaitExpiry(vararg clients: AxiamClient) {
@@ -1031,6 +1107,97 @@ class SessionMatrixTest {
             assertFails<NetworkError>(path) { run { if (path == REFRESH) client.refresh() else client.logout() } }
             assertEquals(1, server.count(path), path)
             client.close()
+        }
+    }
+
+    // ---- row 18 ----
+
+    @Test
+    fun row18_aClosedClientStopsItsPollingLoops() {
+        val origin = http.url("/").toString().trimEnd('/')
+        val discovery = OidcTestKit.discoveryJson(origin).trimEnd().removeSuffix("}").trimEnd() +
+            ",\n  \"backchannel_authentication_endpoint\": \"$origin/oauth2/bc-authorize\"\n}"
+        for (flow in listOf("device", "ciba")) {
+            server.requests.clear()
+            val client = builder().oidcClientId(OidcTestKit.CLIENT_ID).oidcClientSecret("s").build()
+            server.answerOnce("/.well-known/openid-configuration", MockResponse().setBody(discovery))
+            server.answerOnce(
+                "/oauth2/device_authorization",
+                MockResponse().setBody(
+                    "{\"device_code\":\"d\",\"user_code\":\"u\",\"verification_uri\":\"$origin/v\"," +
+                        "\"expires_in\":600,\"interval\":1}",
+                ),
+            )
+            server.answerOnce("/oauth2/token", MockResponse().setResponseCode(400).setBody("{\"error\":\"access_denied\"}"))
+            val clock = object : CibaClock {
+                override fun now(): Instant = Instant.now()
+
+                override suspend fun sleep(duration: Duration) = client.close()
+            }
+            assertFails<NetworkError>(flow) {
+                run {
+                    val configuration = client.oidcDiscover()
+                    if (flow == "device") {
+                        val params = DeviceLoginParams(tenantId = TENANT, configuration = configuration, onUserCode = {})
+                        params.clock = clock
+                        client.deviceLogin(params)
+                    } else {
+                        client.cibaAwait(
+                            CibaInitiateResponse(Sensitive.of("a"), 600, 1, Instant.now()),
+                            CibaAwaitParams(tenantId = TENANT, configuration = configuration, clock = clock),
+                        )
+                    }
+                }
+            }
+            assertEquals(0, server.count("/oauth2/token"), "$flow polled after close()")
+        }
+    }
+
+    @Test
+    fun row18_aWaitingRetryIsAbandonedOnceTheSessionChanges() {
+        val failures = listOf(
+            MockResponse().setResponseCode(429),
+            MockResponse().setResponseCode(503),
+            MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST),
+        )
+        for (path in listOf(CHECK, USERS)) {
+            for ((index, failure) in failures.withIndex()) {
+                for (change in listOf("login", "logout", "close")) {
+                    val which = "$path failure $index then $change"
+                    server.who = "a"
+                    server.requests.clear()
+                    val self = AtomicReference<AxiamClient>()
+                    val armed = AtomicBoolean(true)
+                    // the change runs from the hook, which fires after the failure, before the wait
+                    val client = builder()
+                        .httpClient(OkHttpClient.Builder().retryOnConnectionFailure(false).build())
+                        .telemetryHook { event ->
+                            if (event is TelemetryEvent.Retry && armed.getAndSet(false)) {
+                                bg {
+                                    when (change) {
+                                        "login" -> {
+                                            server.who = "b"
+                                            self.get().login("b@example.com", "pw")
+                                        }
+                                        "logout" -> self.get().logout()
+                                        else -> self.get().close()
+                                    }
+                                }.get(10, TimeUnit.SECONDS)
+                            }
+                        }
+                        .build()
+                    self.set(client)
+                    run { client.login("a@example.com", "pw") }
+                    server.answerOnce(path, failure)
+
+                    assertFails<AuthError>(which) {
+                        run { if (path == CHECK) client.can("read", RESOURCE) else client.management().users().listAll() }
+                    }
+                    assertFalse(armed.get(), "$which: no retry was waiting")
+                    assertEquals(1, server.count(path), which)
+                    client.close()
+                }
+            }
         }
     }
 }
