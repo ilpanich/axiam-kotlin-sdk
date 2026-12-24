@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A token whose `exp`, `nbf` or `iat` is too large to convert is refused. A huge `nbf` used to wrap
   into the past and admit the token. A DPoP proof with such an `iat` is an `AuthError` instead of a
   `DateTimeException`.
+- An `issued_at` too far from now to count in milliseconds is stale in `ReactorProtocol.isFresh`
+  instead of an `ArithmeticException`, and a DPoP `leeway` of more than 36500 days is refused.
 - OPAQUE: a password containing a NUL character is refused with a `NetworkError` before the native
   call, instead of being cut at the NUL by the C ABI (H-054).
 

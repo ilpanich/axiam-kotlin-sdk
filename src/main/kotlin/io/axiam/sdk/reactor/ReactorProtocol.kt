@@ -297,8 +297,9 @@ public object ReactorProtocol {
         skew: Duration = DEFAULT_FRESHNESS_SKEW,
     ): Boolean {
         require(skew.isFinite()) { "skew must be finite" }
-        val driftMillis = kotlin.math.abs(java.time.Duration.between(issuedAt, now).toMillis())
-        return driftMillis <= skew.inWholeMilliseconds
+        // Compared as Durations: a far-off issuedAt overflows a count of milliseconds.
+        val drift = java.time.Duration.between(issuedAt, now).abs()
+        return drift <= java.time.Duration.ofMillis(skew.inWholeMilliseconds)
     }
 
     /**

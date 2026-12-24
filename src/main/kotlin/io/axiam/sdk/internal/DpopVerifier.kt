@@ -62,6 +62,8 @@ object DpopVerifier {
      */
     val IAT_LEEWAY: Duration = Duration.ofSeconds(60)
 
+    private val LONGEST_LEEWAY: Duration = Duration.ofDays(36_500)
+
     /**
      * RFC 9449 §4.3 — private key material that must never appear in a proof's
      * embedded public `jwk`. `k` is the symmetric-key member: its presence
@@ -143,6 +145,8 @@ object DpopVerifier {
      * @throws AuthError on any failing check.
      */
     fun verifyProof(proof: String, request: DpopRequest, jtiStore: JtiStore): String {
+        // A configuration error: such a window accepts any iat and cannot be added to an instant.
+        require(request.leeway <= LONGEST_LEEWAY) { "leeway is too long: at most ${LONGEST_LEEWAY.toDays()} days" }
         if (proof.isEmpty()) throw AuthError("DPoP proof is missing or empty")
         // RFC 9449 §4.2 makes exactly one proof the rule. Rejecting beats
         // picking the first, which is how a verifier and a downstream parser
