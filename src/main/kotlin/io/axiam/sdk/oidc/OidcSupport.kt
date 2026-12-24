@@ -2050,6 +2050,10 @@ internal class OidcSupport(
         val skew = clockSkewSec?.toLong() ?: 0L
         val exp = claims.expirationTime?.time?.div(1000L)
         val iat = claims.issueTime?.time?.div(1000L)
+        val nbf = claims.notBeforeTime?.time?.div(1000L)
+        if (nbf != null && nbf - minOf(skew, 60L) > nowSec) {
+            throw AuthError("logout token is not yet valid (nbf)")
+        }
         if (exp == null || exp + skew < nowSec) {
             throw AuthError("logout token has expired")
         }

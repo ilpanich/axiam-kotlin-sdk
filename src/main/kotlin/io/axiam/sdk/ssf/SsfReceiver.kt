@@ -5,6 +5,7 @@ import com.nimbusds.jose.crypto.Ed25519Verifier
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.JWKSet
 import com.nimbusds.jose.jwk.OctetKeyPair
+import io.axiam.sdk.internal.TimeClaims
 import io.axiam.sdk.AxiamClient
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.ConflictError
@@ -341,7 +342,14 @@ class SsfReceiver private constructor(
         // The age is bounded: the jti below is forgotten one day, and a SET has no exp. Written as
         // "accept only if inside", so that NaN and infinity are refused too.
         val now = clock.instant().epochSecond
-        if (!(issuedAt >= now - replayWindow.seconds && issuedAt <= now + MAX_IAT_AHEAD.seconds)) {
+        // §10.1 "Time claims": an nbf, where present, is a NumericDate and is honoured with the same 300 s.
+        claims["nbf"]?.let { raw ->
+            val nbf = (raw as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+            if (nbf == null || !TimeClaims.isNumericDate(nbf) || TimeClaims.roundUp(nbf) > now + MAX_IAT_AHEAD.seconds) {
+                throw refuse(SetFailureReason.INVALID_REQUEST, "the SET is not yet valid (nbf)")
+            }
+        }
+        if (!(TimeClaims.isNumericDate(issuedAt) && issuedAt >= now - replayWindow.seconds && issuedAt <= now + MAX_IAT_AHEAD.seconds)) {
             throw refuse(SetFailureReason.INVALID_REQUEST, "iat is older than the replay window or ahead of the clock")
         }
         val iat = issuedAt.toLong()

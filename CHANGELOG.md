@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Every judged `exp`, `nbf` and `iat` (access, ID, logout, SET, DPoP, permission entry) must be a
+  number in 0..253402300799; a string, `null` or a negative value is refused. A fraction is accepted
+  (`exp` rounds down, `nbf` and `iat` up), in permission entries too.
+- A logout token or SET whose `nbf` is in the future beyond the clock tolerance (at most 60 s, and
+  300 s) is refused.
 - Ktor `axiamOidcLogin`: a client built from a tenant slug that never signed in failed the code
   exchange after the user had signed in. Without any tenant UUID the routes now answer
   `500 configuration_error` before the redirect.

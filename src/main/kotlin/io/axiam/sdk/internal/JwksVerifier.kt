@@ -25,7 +25,6 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
-import kotlin.math.abs
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -198,10 +197,20 @@ class JwksVerifier private constructor(
 
     private fun SignedJWT.claims(): JWTClaimsSet =
         try {
-            jwtClaimsSet
+            roundedClaims()
         } catch (e: Exception) {
             throw AuthError("malformed claims: ${e.message}")
         }
+
+    /** The claims model, with a fractional `nbf` or `iat` rounded up first (it rounds every time down). */
+    private fun SignedJWT.roundedClaims(): JWTClaimsSet {
+        val raw = payload.toJSONObject() ?: return jwtClaimsSet
+        val rounded = LinkedHashMap<String, Any?>(raw)
+        for (name in listOf("nbf", "iat")) {
+            (rounded[name] as? Number)?.let { rounded[name] = TimeClaims.roundUp(it) }
+        }
+        return JWTClaimsSet.parse(rounded)
+    }
 
     private fun assertAccessTokenShape(jwt: SignedJWT, acceptPermissionTokens: Boolean) {
         // Rule 10.
@@ -239,16 +248,14 @@ class JwksVerifier private constructor(
         }
     }
 
-    /** An array of `{resource_id: UUID, resource_scopes: [string], exp: integer}`; `[]` included. */
+    /** An array of `{resource_id: UUID, resource_scopes: [string], exp: NumericDate}`; `[]` included. */
     private fun isWellFormedPermissions(claim: Any?): Boolean =
         claim is List<*> && claim.all { entry ->
             entry is Map<*, *> &&
                 (entry["resource_id"] as? String)?.let(UUID_TEXT::matches) == true &&
                 (entry["resource_scopes"] as? List<*>)?.all { it is String } == true &&
-                isInteger(entry["exp"])
+                TimeClaims.isNumericDate(entry["exp"])
         }
-
-    private fun isInteger(value: Any?): Boolean = value is Long || value is Int
 
     private fun verifiedJwt(token: String): SignedJWT {
         val parts = token.split(".")
@@ -364,22 +371,21 @@ class JwksVerifier private constructor(
         }
         assertTimeClaimsInRange(jwt)
         return try {
-            jwt.jwtClaimsSet
+            jwt.roundedClaims()
         } catch (e: Exception) {
             throw idTokenError("invalid_signature", "malformed claims: ${e.message}")
         }
     }
 
     /**
-     * Refuses an `exp`, `nbf` or `iat` too large to hold in milliseconds: the
-     * claims model multiplies it into a [java.util.Date], where it wraps, so a
-     * far-future `nbf` would read as past.
+     * Refuses an `exp`, `nbf` or `iat` that is present and not a number in
+     * [TimeClaims]' range, before any arithmetic: the claims model multiplies it
+     * into a [java.util.Date], where a huge value wraps.
      */
     private fun assertTimeClaimsInRange(jwt: SignedJWT) {
         val payload = jwt.payload.toJSONObject() ?: return
         for (name in listOf("exp", "nbf", "iat")) {
-            val seconds = payload[name] as? Number ?: continue
-            if (!(abs(seconds.toDouble()) <= MAX_EPOCH_SECONDS)) {
+            if (name in payload && !TimeClaims.isNumericDate(payload[name])) {
                 throw AuthError("token $name is out of range")
             }
         }
@@ -735,9 +741,6 @@ class JwksVerifier private constructor(
                     )
                 }
                 ?.filter { it.exp > nowEpochSec - CLOCK_SKEW_SECONDS }
-
-        /** The largest NumericDate that survives the conversion to milliseconds. */
-        internal const val MAX_EPOCH_SECONDS: Long = Long.MAX_VALUE / 1000
 
         /** CONTRACT.md §10.1 rule 10 — the `typ` an access token carries (RFC 9068 §2.1), lower-cased. */
         private const val ACCESS_TOKEN_TYP = "at+jwt"

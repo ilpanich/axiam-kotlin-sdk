@@ -35,7 +35,7 @@ import java.util.UUID
 class ExtremeTimeClaimsTest {
 
     private val key = AccessTokenFixtures.newKey()
-    private val huge = listOf("9007199254740992", "9223372036854775807", "1e300")
+    private val huge = listOf("9007199254740992", "9223372036854775807", "1e300", "9223372036854776")
     private val negative = huge.map { "-$it" }
 
     private fun json(value: String): JsonElement = Json.parseToJsonElement(value)
@@ -141,7 +141,7 @@ class ExtremeTimeClaimsTest {
     @Test
     fun `DPoP proof iat`() {
         val store = DpopVerifier.InMemoryJtiStore()
-        for (iat in listOf<Number>(1L shl 53, -(1L shl 53), Long.MAX_VALUE, Long.MIN_VALUE, 1e300, -1e300)) {
+        for (iat in listOf<Number>(1L shl 53, -(1L shl 53), Long.MAX_VALUE, Long.MIN_VALUE, 1e300, -1e300, 9223372036854776L, -9223372036854776L)) {
             assertThrows(AuthError::class.java, { DpopVerifier.verifyProof(proof(iat), request, store) }, "iat=$iat")
         }
     }
