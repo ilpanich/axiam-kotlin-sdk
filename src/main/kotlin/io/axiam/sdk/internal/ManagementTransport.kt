@@ -1,6 +1,7 @@
 package io.axiam.sdk.internal
 
 import io.axiam.sdk.errors.AuthError
+import io.axiam.sdk.errors.AxiamException
 import io.axiam.sdk.errors.ConflictError
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.FieldError
@@ -54,6 +55,8 @@ class ManagementTransport internal constructor(
      * this transport issues carries it when set.
      */
     private val actingTenant: java.util.UUID? = null,
+    /** The client's §9 guard, shared with every other path that refreshes. */
+    private val refreshGuard: RefreshGuard,
 ) {
 
     /** The session every management call rides on; read for §27.4 rule 3. */
@@ -124,7 +127,8 @@ class ManagementTransport internal constructor(
         // as a user's would — it carries no cookie, so the cookie-derived
         // check alone would wrongly refuse every management call a device
         // makes.
-        if (sessionState.cachedAccessToken() == null && sessionState.deviceToken() == null) {
+        // An access cookie that has expired is still a session: the `401` it earns is refreshed.
+        if (sessionState.refreshableAccessToken() == null && sessionState.deviceToken() == null) {
             throw AuthError(
                 "$operation: no active session. The management API acts as the logged-in " +
                     "administrator, so call login() (or complete an OAuth2 flow) first — " +
@@ -181,7 +185,7 @@ class ManagementTransport internal constructor(
         val span = telemetry.startRequest(operation, method, pathTemplate, attemptNumber)
 
         val response = try {
-            execute(operation, request.build())
+            refreshedAndReplayed(operation, request.build(), body, session)
         } catch (e: Throwable) {
             span.end(null, TelemetryEvent.Outcome.FAILURE)
             throw e
@@ -195,6 +199,41 @@ class ManagementTransport internal constructor(
             span.end(it.code, TelemetryEvent.Outcome.SUCCESS)
             return readBody(operation, it)
         }
+    }
+
+    /**
+     * §9 rules 1 and 2: a `401` is answered by one single-flight refresh and one replay, within
+     * the session the request belongs to. A second `401` goes to the caller. Not replayed: a
+     * device token's request (nothing to refresh), one carrying `current_password` (§5.2 rule 4:
+     * a refresh does not cure a wrong password), and one whose session a login, logout or close
+     * has replaced, before the refresh or after it.
+     */
+    private suspend fun refreshedAndReplayed(
+        operation: String,
+        request: Request,
+        body: String?,
+        session: SessionTag,
+    ): Response {
+        val first = execute(operation, request)
+        if (first.code != 401 || sessionState.deviceToken() != null || body?.contains(CURRENT_PASSWORD) == true) {
+            return first
+        }
+        val observed = sessionState.refreshableAccessToken() ?: return first
+        val sentUnder = session.generation
+        if (sessionState.sessionGeneration() != sentUnder) return first
+        try {
+            refreshGuard.refreshIfNeeded(observed, sentUnder) { sessionState.doHttpRefresh(actingTenant, sentUnder) }
+        } catch (_: AxiamException) {
+            // The refresh failed (§9 rule 2): the caller gets the 401, an AuthError, whatever
+            // the refresh's own failure was, and a GET's §16 runner does not try again.
+            return first
+        }
+        first.close()
+        // Compared again after any wait for the refresh, immediately before the replay.
+        if (sessionState.sessionGeneration() != sentUnder) {
+            throw AuthError("$operation: the session changed while the call was in flight; it is not repeated")
+        }
+        return execute(operation, request.newBuilder().tag(SessionTag::class.java, SessionTag(sentUnder, true)).build())
     }
 
     private suspend fun execute(operation: String, request: Request): Response =
@@ -325,6 +364,7 @@ class ManagementTransport internal constructor(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_BODY = ByteArray(0)
+        private const val CURRENT_PASSWORD = "\"current_password\""
         private const val MAX_ERROR_PEEK_BYTES = 8192L
         private const val MAX_ERROR_TEXT_CHARS = 200
 

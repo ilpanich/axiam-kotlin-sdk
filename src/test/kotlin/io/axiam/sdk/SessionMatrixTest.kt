@@ -42,6 +42,7 @@ import org.junit.jupiter.api.Timeout
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -435,7 +436,7 @@ class SessionMatrixTest {
 
     @Test
     fun row5_aSignInBetweenTheRefreshAndTheReplayStopsTheReplay() {
-        for (path in listOf(CHECK, BATCH)) {
+        for (path in listOf(CHECK, BATCH, USERS)) {
             server.requests.clear()
             val held = HeldSend()
             val client = signedInAsA(held = held)
@@ -443,9 +444,13 @@ class SessionMatrixTest {
             held.skip = 1 // the replay
             held.path.set(path)
             val call = bg {
-                if (path == CHECK) client.can("read", RESOURCE) else client.batchCheck(listOf(AccessCheck("read", RESOURCE)))
+                when (path) {
+                    CHECK -> client.can("read", RESOURCE)
+                    BATCH -> client.batchCheck(listOf(AccessCheck("read", RESOURCE)))
+                    else -> client.management().users().listAll()
+                }
             }
-            assertTrue(held.created.await(10, TimeUnit.SECONDS))
+            assertTrue(held.created.await(10, TimeUnit.SECONDS), "$path never replayed")
             signInAsB(client)
             held.release.countDown()
 
@@ -454,6 +459,96 @@ class SessionMatrixTest {
             assertEquals(1, server.count(REFRESH), path)
             client.close()
         }
+    }
+
+    // ---- contract 9 rules 1 and 2 on the management surface ----
+
+    /** A refresh whose answer carries a different access token than the login's. */
+    private fun rotated(): Pair<String, MockResponse> {
+        val next = token("a", System.currentTimeMillis() / 1000 + 901)
+        return next to MockResponse()
+            .addHeader("Set-Cookie", "axiam_access=$next; Path=/")
+            .addHeader("Set-Cookie", "axiam_refresh=r-a; Path=$REFRESH")
+            .addHeader("X-CSRF-Token", "c-next")
+            .setBody(SIGN_IN_BODY)
+    }
+
+    @Test
+    fun aManagementReadAnswered401IsRefreshedOnceAndReplayedOnce() {
+        val client = signedInAsA()
+        val (next, refreshed) = rotated()
+        server.answerOnce(USERS, MockResponse().setResponseCode(401))
+        server.answerOnce(REFRESH, refreshed)
+
+        run { client.management().users().listAll() }
+
+        assertEquals(1, server.count(REFRESH))
+        assertEquals(2, server.count(USERS))
+        assertEquals("Bearer $next", server.last(USERS).getHeader("Authorization"))
+        client.close()
+    }
+
+    @Test
+    fun aManagementWriteAnswered401IsRefreshedOnceAndReplayedOnceWithTheSameBody() {
+        val client = signedInAsA()
+        val (next, refreshed) = rotated()
+        val path = "$USERS/$RESOURCE"
+        server.answerOnce(path, MockResponse().setResponseCode(401))
+        server.answerOnce(path, MockResponse().setResponseCode(204))
+        server.answerOnce(REFRESH, refreshed)
+
+        run { client.management().users().delete(UUID.fromString(RESOURCE)) }
+
+        assertEquals(1, server.count(REFRESH))
+        assertEquals(2, server.count(path))
+        val sent = server.requests.filter { it.requestUrl!!.encodedPath == path }
+        assertEquals(server.bodies[sent[0]], server.bodies[sent[1]])
+        assertEquals("Bearer $next", sent[1].getHeader("Authorization"))
+        assertEquals("c-next", sent[1].getHeader("X-CSRF-Token"))
+        client.close()
+    }
+
+    @Test
+    fun aSecondManagement401ReachesTheCaller() {
+        val client = signedInAsA()
+        repeat(2) { server.answerOnce(USERS, MockResponse().setResponseCode(401)) }
+
+        assertFails<AuthError>("second 401") { run { client.management().users().listAll() } }
+
+        assertEquals(1, server.count(REFRESH))
+        assertEquals(2, server.count(USERS))
+        client.close()
+    }
+
+    @Test
+    fun aManagementCallWhoseRefreshFailsGetsTheAuthenticationError() {
+        for (status in listOf(401, 500)) {
+            server.requests.clear()
+            val client = signedInAsA()
+            server.answerOnce(USERS, MockResponse().setResponseCode(401))
+            server.answerOnce(REFRESH, MockResponse().setResponseCode(status))
+
+            assertFails<AuthError>("refresh $status") { run { client.management().users().listAll() } }
+
+            assertEquals(1, server.count(REFRESH), "$status")
+            assertEquals(1, server.count(USERS), "$status")
+            client.close()
+        }
+    }
+
+    @Test
+    fun aManagementCallCarryingTheCurrentPasswordIsNotReplayed() {
+        val client = signedInAsA()
+        val path = "$USERS/$RESOURCE/reset-mfa"
+        server.answerOnce(path, MockResponse().setResponseCode(401))
+
+        assertFails<AuthError>("wrong password") {
+            run { client.management().users().resetMfa(UUID.fromString(RESOURCE), Sensitive.of("pw")) }
+        }
+
+        assertEquals(0, server.count(REFRESH))
+        assertEquals(1, server.count(path))
+        client.close()
     }
 
     // ---- row 6 ----
@@ -788,11 +883,11 @@ class SessionMatrixTest {
         val client = signedInAsA()
         server.accessMaxAge = ""
         awaitExpiry(client)
-        run {
-            client.refresh()
-            client.management().users().listAll()
-        }
+        // no refresh by hand: the call itself must get there (contract 9 rule 1)
+        server.answerOnce(USERS, MockResponse().setResponseCode(401))
+        run { client.management().users().listAll() }
         assertEquals(1, server.count(REFRESH))
+        assertEquals(2, server.count(USERS))
         client.close()
     }
 

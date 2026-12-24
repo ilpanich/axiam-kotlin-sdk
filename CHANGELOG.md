@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A management call answered `401` is refreshed once and replayed once, as the authorization
+  checks already were (contract 9 rules 1 and 2). The replay belongs to the session of the first
+  send, and a second `401` reaches the caller, as does the `401` itself when the refresh fails. A
+  call carrying `current_password` is not replayed, and a management call is no longer refused
+  locally merely because the access cookie has expired.
 - A retry, and an operation of several requests (`listAll`, manifest `plan`/`apply`), sends nothing
   more once a login, logout or close has happened; the caller gets `AuthError` (`apply` reports the
   step as failed and stops). A device-grant or CIBA loop sends nothing after `close()`.

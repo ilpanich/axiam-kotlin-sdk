@@ -528,6 +528,7 @@ class AxiamClient private constructor(
                 retryEnabled = retryEnabled,
                 ensureOpen = ::ensureOpen,
                 actingTenant = actingTenant,
+                refreshGuard = refreshGuard,
             ),
         )
 
