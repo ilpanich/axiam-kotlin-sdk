@@ -49,6 +49,9 @@ import java.util.UUID
  * (contract 1.62) adds the `network` namespace — the tenant's cap, segments and
  * reply profiles — whose writes are version-conditional and never retried.
  *
+ * [apply] removes role assignments the manifest does not list for a role it names (§27.6.1), so
+ * run [plan] first and read its `REMOVE` entries.
+ *
  * Two operations, and the difference between them is the whole design.
  * [plan] issues reads and nothing else, so it can be run against production to
  * find out what an [apply] would do. [apply] performs the writes, stops at the
@@ -79,9 +82,10 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
         var serviceAccounts: List<ServiceAccountResponse> = emptyList()
         val scopes = mutableMapOf<UUID, List<io.axiam.sdk.management.models.Scope>>()
         val roleGrants = mutableMapOf<UUID, List<UUID>>()
-        val roleGroupBindings = mutableMapOf<UUID, Map<UUID, ExistingBinding>>()
-        val roleUserBindings = mutableMapOf<UUID, Map<UUID, ExistingBinding>>()
-        val roleServiceAccountBindings = mutableMapOf<UUID, Map<UUID, ExistingBinding>>()
+        /** Role id to subject id to **every** assignment the listing returned for the pair. */
+        val roleGroupBindings = mutableMapOf<UUID, Map<UUID, List<ExistingBinding>>>()
+        val roleUserBindings = mutableMapOf<UUID, Map<UUID, List<ExistingBinding>>>()
+        val roleServiceAccountBindings = mutableMapOf<UUID, Map<UUID, List<ExistingBinding>>>()
         val groupMembers = mutableMapOf<UUID, List<UUID>>()
         var networkPolicy: NetworkPolicyResponse? = null
         var networkSegments: List<NetworkSegmentResponse> = emptyList()
@@ -132,12 +136,24 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
         val related: String? = null,
     )
 
-    /** The payload of a `BIND_*_ROLE` step: the desired binding, plus what to restore on failure. */
+    /**
+     * The payload of a `BIND_*_ROLE` step: one assignment, keyed by (subject, role, resource).
+     * The step's `Change` says what to do with it.
+     *
+     * @property resourceKey the scope of a `Create` or `Update`; `null` is tenant-wide
+     * @property existing the assignment an `Update` replaces or a `Remove` takes away
+     * @property tenantScope what the assignment being made carries
+     * @property label the role and resource, for a failure message
+     * @property holdsRole whether the subject already held the role when a `Create` was planned
+     */
     private data class BindingOp(
         val subjectKey: String,
-        val binding: ManagementManifest.RoleBinding,
-        val isUpdate: Boolean,
-        val existing: ExistingBinding?,
+        val label: String,
+        val resourceKey: String? = null,
+        val inherit: Boolean = true,
+        val existing: ExistingBinding? = null,
+        val tenantScope: List<UUID>? = null,
+        val holdsRole: Boolean = false,
     )
 
     /** The payload of a segment step: the spec, and the read an `Update` replaces. */
@@ -181,7 +197,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
      *
      * @param manifest the tenant description to compare against
      * @return the plan, including the steps that would change nothing
-     * @throws NetworkError if the manifest is unreconcilable, including an
+     * @throws ValidationError if the manifest is unreconcilable, including an
      *   ambiguous service-account name (§27.6.1 item 3)
      */
     suspend fun plan(manifest: ManagementManifest): ManagementPlan {
@@ -201,7 +217,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
      *
      * @param manifest the tenant description to converge on
      * @return what every step did
-     * @throws NetworkError if the manifest is unreconcilable, or would create a
+     * @throws ValidationError if the manifest is unreconcilable, or would create a
      *   user with no password
      */
     suspend fun apply(manifest: ManagementManifest): ApplyReport {
@@ -243,19 +259,22 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
         for (role in snapshot.roles) {
             if (role.name !in wantedRoles) continue
             snapshot.roleGrants[role.id] = api.roles().listPermissions(role.id).map { it.permission.id }
-            snapshot.roleUserBindings[role.id] = api.roles().listUsers(role.id).associate {
-                it.user.id to ExistingBinding(it.resourceId, it.inherit, it.tenantScope)
-            }
-            snapshot.roleGroupBindings[role.id] = api.roles().listGroups(role.id).associate {
-                it.group.id to ExistingBinding(it.resourceId, it.inherit, it.tenantScope)
-            }
+            snapshot.roleUserBindings[role.id] = api.roles().listUsers(role.id).groupBy(
+                { it.user.id },
+                { ExistingBinding(it.resourceId, it.inherit, it.tenantScope) },
+            )
+            snapshot.roleGroupBindings[role.id] = api.roles().listGroups(role.id).groupBy(
+                { it.group.id },
+                { ExistingBinding(it.resourceId, it.inherit, it.tenantScope) },
+            )
             // Only when the manifest actually names a service account —
             // matching the top-level list read's own guard above, and for
             // the same reason: a manifest with none makes no new request.
             if (manifest.serviceAccounts.isNotEmpty()) {
-                snapshot.roleServiceAccountBindings[role.id] = api.roles().listServiceAccounts(role.id).associate {
-                    it.serviceAccount.id to ExistingBinding(it.resourceId, it.inherit, it.tenantScope)
-                }
+                snapshot.roleServiceAccountBindings[role.id] = api.roles().listServiceAccounts(role.id).groupBy(
+                    { it.serviceAccount.id },
+                    { ExistingBinding(it.resourceId, it.inherit, it.tenantScope) },
+                )
             }
         }
         val wantedGroups = manifest.groups.map { it.name }.toSet()
@@ -423,7 +442,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             bindingSteps(
                 out, SubjectKind.GROUP, group.key, group.roles,
                 subjectId = res.groups[group.key], subjectName = group.name,
-                res = res, existingFor = { roleId, subjectId -> snap.roleGroupBindings[roleId]?.get(subjectId) },
+                res = res, heldBy = snap.roleGroupBindings,
                 target = ManagementPlan.Target.GROUP_ROLE,
             )
         }
@@ -451,7 +470,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             bindingSteps(
                 out, SubjectKind.USER, user.key, user.roles,
                 subjectId = res.users[user.key], subjectName = user.username,
-                res = res, existingFor = { roleId, subjectId -> snap.roleUserBindings[roleId]?.get(subjectId) },
+                res = res, heldBy = snap.roleUserBindings,
                 target = ManagementPlan.Target.USER_ROLE,
             )
         }
@@ -623,7 +642,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             val summary = "service account '${spec.name}'"
             val matches = snap.serviceAccounts.filter { it.name == spec.name }
             if (matches.size > 1) {
-                throw NetworkError(
+                throw ValidationError(
                     "manifest names service account '${spec.name}' (key '${spec.key}'), which is " +
                         "ambiguous: ${matches.size} existing accounts share that name, and the " +
                         "server does not keep names unique (only client_id is indexed). Nothing " +
@@ -655,19 +674,19 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
                 out, SubjectKind.SERVICE_ACCOUNT, sa.key, sa.roles,
                 subjectId = res.serviceAccounts[sa.key], subjectName = sa.name,
                 res = res,
-                existingFor = { roleId, subjectId -> snap.roleServiceAccountBindings[roleId]?.get(subjectId) },
+                heldBy = snap.roleServiceAccountBindings,
                 target = ManagementPlan.Target.SERVICE_ACCOUNT_ROLE,
             )
         }
     }
 
     /**
-     * Shared role-binding reconciliation for groups, users and service
-     * accounts alike (§27.6.1 item 2): the natural key is (subject, role) —
-     * `NoChange` for the same resource and `inherit`, an `Update` (unassign
-     * then assign) otherwise. A binding whose role is itself pending
-     * (not-yet-created) or whose subject is pending can never already exist,
-     * so it is always a `Create`.
+     * Shared role-binding reconciliation for groups, users and service accounts alike
+     * (§27.6.1, contract 1.75). The key is (subject, role, resource): for each role the
+     * subject's `roles` names, the scopes listed are the complete list, compared with **all**
+     * of the subject's direct assignments of that role. Within one role the creates come first,
+     * then the updates, then the removes, so a moved role is assigned at its new place before it
+     * is unassigned from the old one.
      */
     private fun bindingSteps(
         out: MutableList<Step>,
@@ -677,35 +696,87 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
         subjectId: UUID?,
         subjectName: String,
         res: Resolved,
-        existingFor: (roleId: UUID, subjectId: UUID) -> ExistingBinding?,
+        heldBy: Map<UUID, Map<UUID, List<ExistingBinding>>>,
         target: ManagementPlan.Target,
     ) {
-        for (binding in roleBindings) {
-            val roleId = res.roles[binding.role]
-            val summary = "role '${binding.role}' on ${kind.name.lowercase()} '$subjectName'"
-            val desiredResourceId = (binding as? ManagementManifest.RoleBinding.Scoped)
-                ?.resource?.let { res.resources[it] }
-            val desiredInherit = (binding as? ManagementManifest.RoleBinding.Scoped)?.inherit ?: true
-
-            val existing = if (roleId != null && subjectId != null) existingFor(roleId, subjectId) else null
-            val change: ManagementPlan.Change
-            val stepKind: Kind
-            val op: BindingOp
-            if (existing == null) {
-                change = ManagementPlan.Change.CREATE
-                stepKind = bindKindFor(kind)
-                op = BindingOp(subjectKey, binding, isUpdate = false, existing = null)
-            } else if (existing.resourceId == desiredResourceId && existing.inherit == desiredInherit) {
-                change = ManagementPlan.Change.NO_CHANGE
-                stepKind = Kind.NOOP
-                op = BindingOp(subjectKey, binding, isUpdate = false, existing = existing)
-            } else {
-                change = ManagementPlan.Change.UPDATE
-                stepKind = bindKindFor(kind)
-                op = BindingOp(subjectKey, binding, isUpdate = true, existing = existing)
+        val subject = "${kind.name.lowercase()} '$subjectName'"
+        for ((roleKey, stated) in roleBindings.groupBy { it.role }) {
+            fun bindingStep(change: ManagementPlan.Change, summary: String, op: BindingOp): Step {
+                val stepKind = if (change == ManagementPlan.Change.NO_CHANGE) Kind.NOOP else bindKindFor(kind)
+                return step(change, target, subjectKey, summary, stepKind, op, related = roleKey)
             }
-            out += step(change, target, subjectKey, summary, stepKind, op, related = binding.role)
+
+            val held = heldBy[res.roles[roleKey]]?.get(subjectId).orEmpty()
+            val unlisted = held.toMutableList()
+            val creates = mutableListOf<Step>()
+            val others = mutableListOf<Step>()
+            for (binding in stated) {
+                val scoped = binding as? ManagementManifest.RoleBinding.Scoped
+                val resourceId = scoped?.let { res.resources[it.resource] }
+                // A resource not created yet has no id, and matches no assignment at all.
+                val existing = if (scoped != null && resourceId == null) {
+                    null
+                } else {
+                    held.firstOrNull { it.resourceId == resourceId }
+                }
+                val place = scoped?.let { "at resource '${it.resource}'" } ?: "tenant-wide"
+                val summary = "role '$roleKey' on $subject $place"
+                val op = BindingOp(
+                    subjectKey,
+                    label = "role '$roleKey' $place",
+                    resourceKey = scoped?.resource,
+                    inherit = scoped?.inherit ?: true,
+                )
+                if (existing == null) {
+                    val carried = commonTenantScope(held, subject, roleKey)
+                    creates += bindingStep(
+                        ManagementPlan.Change.CREATE,
+                        if (carried == null) summary else "$summary (tenant_scope $carried)",
+                        op.copy(tenantScope = carried, holdsRole = held.isNotEmpty()),
+                    )
+                } else {
+                    unlisted -= existing
+                    others += bindingStep(
+                        if (existing.inherit == op.inherit) {
+                            ManagementPlan.Change.NO_CHANGE
+                        } else {
+                            ManagementPlan.Change.UPDATE
+                        },
+                        summary,
+                        op.copy(existing = existing, tenantScope = existing.tenantScope),
+                    )
+                }
+            }
+            out += creates
+            out += others
+            // Tenant-wide first, then ascending resource id, so that `plan` is stable (§27.6 rule 8).
+            for (extra in unlisted.sortedBy { it.resourceId?.toString().orEmpty() }) {
+                val place = extra.resourceId?.let { id ->
+                    "at resource '${res.resources.entries.firstOrNull { it.value == id }?.key ?: id}'"
+                } ?: "tenant-wide"
+                out += bindingStep(
+                    ManagementPlan.Change.REMOVE,
+                    "remove role '$roleKey' from $subject $place",
+                    BindingOp(subjectKey, label = "role '$roleKey' $place", existing = extra),
+                )
+            }
         }
+    }
+
+    /**
+     * The `tenant_scope` a new assignment of a role carries: the one all of the subject's
+     * assignments of it share, `null` when it holds none. A manifest cannot state one, so when
+     * they differ there is nothing right to send and the plan is refused before any write.
+     */
+    private fun commonTenantScope(held: List<ExistingBinding>, subject: String, roleKey: String): List<UUID>? {
+        if (held.distinctBy { it.tenantScope?.toSet() }.size > 1) {
+            throw ValidationError(
+                "the assignments of role '$roleKey' on $subject have different tenant_scope values, so " +
+                    "none can be carried to a new one. Nothing was sent (§27.6.1): make that assignment " +
+                    "with roles().assignTo*, stating tenantScope.",
+            )
+        }
+        return held.firstOrNull()?.tenantScope
     }
 
     private fun bindKindFor(kind: SubjectKind): Kind = when (kind) {
@@ -737,7 +808,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             .filter { (it.spec as ManagementManifest.UserSpec).initialPassword == null }
             .map { it.key }
         if (missing.isNotEmpty()) {
-            throw NetworkError(
+            throw ValidationError(
                 "manifest would create ${missing.size} user(s) with no initialPassword: " +
                     "$missing. A user cannot be created without one, and this is refused " +
                     "before any request rather than part-way through an apply (§27.6 rule 1).",
@@ -800,27 +871,34 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
     }
 
     /**
-     * Runs one role-binding step (§27.6.1 item 2): a plain `CREATE` assigns
-     * once; an `UPDATE` unassigns the previous binding then assigns the new
-     * one, carrying the previous binding's `tenant_scope` across — and, if
-     * the assign half fails, re-assigns the previous binding and reports
-     * [ApplyReport.Status.BINDING_UPDATE_FAILED] with whether THAT restore
-     * succeeded.
+     * Runs one role-binding step (§27.6.1). A `CREATE` assigns once and a `REMOVE` unassigns
+     * once, neither compensated; an `UPDATE` (a changed `inherit`) unassigns then assigns and,
+     * if the assign half fails, re-assigns the previous binding and reports
+     * [ApplyReport.Status.BINDING_UPDATE_FAILED] with whether THAT restore succeeded.
      */
     private suspend fun runBinding(kind: SubjectKind, s: Step, res: Resolved): ApplyReport.StepOutcome {
         val op = s.spec as BindingOp
         val roleId = res.roles.getValue(s.related!!)
         val subjectId = subjectIdFor(kind, op.subjectKey, res)
-        val desiredResourceId = (op.binding as? ManagementManifest.RoleBinding.Scoped)
-            ?.resource?.let { res.resources[it] }
-        val desiredInherit = (op.binding as? ManagementManifest.RoleBinding.Scoped)?.inherit ?: true
+        suspend fun assign(resourceId: UUID?, inherit: Boolean, tenantScope: List<UUID>?) =
+            assignFor(kind, roleId, subjectId, resourceId, inherit, tenantScope)
+        suspend fun assignStated() =
+            assign(op.resourceKey?.let { res.resources.getValue(it) }, op.inherit, op.tenantScope)
+        fun failed(message: String?) = ApplyReport.StepOutcome(ApplyReport.Status.FAILED, message)
 
-        if (!op.isUpdate) {
+        if (s.action.change == ManagementPlan.Change.CREATE) {
             return try {
-                assignFor(kind, roleId, subjectId, desiredResourceId, desiredInherit, tenantScope = null)
+                assignStated()
                 ApplyReport.StepOutcome(ApplyReport.Status.CREATED)
             } catch (e: RuntimeException) {
-                ApplyReport.StepOutcome(ApplyReport.Status.FAILED, e.message)
+                failed(
+                    if (e is ConflictError && op.holdsRole) {
+                        "${e.message} -- giving a subject one role on several scopes needs an AXIAM " +
+                            "server implementing contract 1.75"
+                    } else {
+                        e.message
+                    },
+                )
             }
         }
 
@@ -828,21 +906,23 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
         try {
             unassignFor(kind, roleId, subjectId, existing.resourceId)
         } catch (e: RuntimeException) {
-            return ApplyReport.StepOutcome(ApplyReport.Status.FAILED, e.message)
+            return failed("${e.message} -- the assignment of ${op.label} remains")
+        }
+        if (s.action.change == ManagementPlan.Change.REMOVE) {
+            return ApplyReport.StepOutcome(ApplyReport.Status.REMOVED)
         }
         return try {
-            assignFor(kind, roleId, subjectId, desiredResourceId, desiredInherit, existing.tenantScope)
+            assignStated()
             ApplyReport.StepOutcome(ApplyReport.Status.UPDATED)
         } catch (e: RuntimeException) {
             // The unassign already happened: restore the previous binding
             // exactly (its own resource, inherit and tenant_scope) rather
             // than leave the subject with NEITHER binding.
-            val restore = runCatching {
-                assignFor(kind, roleId, subjectId, existing.resourceId, existing.inherit, existing.tenantScope)
-            }
+            val restore = runCatching { assign(existing.resourceId, existing.inherit, existing.tenantScope) }
+            val restoreError = restore.exceptionOrNull()?.let { "; restoring it also failed: ${it.message}" }
             ApplyReport.StepOutcome(
                 ApplyReport.Status.BINDING_UPDATE_FAILED,
-                message = e.message,
+                message = "${e.message}${restoreError.orEmpty()}",
                 restoreSucceeded = restore.isSuccess,
             )
         }

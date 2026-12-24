@@ -26,6 +26,12 @@ data class ManagementPlan(val actions: List<PlannedAction>) {
 
         /** The entity already matches. Reported, so a converged plan is still legible. */
         NO_CHANGE,
+
+        /**
+         * Role bindings only (§27.6.1, contract 1.75): an assignment of a role the manifest names
+         * for a subject, on a scope it does not list, would be unassigned.
+         */
+        REMOVE,
     }
 
     /** What kind of thing a step is about. */
@@ -118,7 +124,7 @@ data class ApplyReport(val steps: List<AppliedStep>) {
     val changedCount: Int
         get() = steps.count {
             it.outcome.status == Status.CREATED || it.outcome.status == Status.UPDATED ||
-                it.outcome.status == Status.CREATED_SERVICE_ACCOUNT
+                it.outcome.status == Status.REMOVED || it.outcome.status == Status.CREATED_SERVICE_ACCOUNT
         }
 
     /**
@@ -152,6 +158,9 @@ data class ApplyReport(val steps: List<AppliedStep>) {
 
         /** The entity existed, differed, and was updated in place. */
         UPDATED,
+
+        /** A [ManagementPlan.Change.REMOVE] step: the assignment was unassigned. */
+        REMOVED,
 
         /** The entity already matched; nothing was sent. */
         UNCHANGED,

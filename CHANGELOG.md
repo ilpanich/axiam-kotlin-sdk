@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One role on several scopes in a manifest (RS-1, §27.6.1): a subject's `roles` may name a role
+  once per resource, plus tenant-wide. New `ManagementPlan.Change.REMOVE` and
+  `ApplyReport.Status.REMOVED` (**source break** for an exhaustive `when`).
+  **Upgrade notes:** `apply` now removes assignments the manifest does not list, for each role it
+  names for a subject, so run `plan` first and read the `REMOVE` entries. Moving a role, or adding a
+  second scope, needs an AXIAM server implementing contract 1.75 (an older one answers `409` and the
+  old assignment stays). Manifest refusals are now `ValidationError`, a subtype of the
+  `NetworkError` thrown before.
 - Post-quantum key exchange (PQ-1, §6.2 rule 7): REST and AMQP list `SecP256r1MLKEM768` and
   `SecP384r1MLKEM1024` after `X25519MLKEM768` on a JDK whose JSSE has them (none of 17, 21 or 25.0.5),
   and never offer a pure ML-KEM group. `preferStrongestKex` is not offered (see the README).
@@ -56,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DateTimeException`.
 - An `issued_at` too far from now to count in milliseconds is stale in `ReactorProtocol.isFresh`
   instead of an `ArithmeticException`, and a DPoP `leeway` of more than 36500 days is refused.
+- A manifest reads every assignment a subject holds of a role, not only the last one listed, and a
+  failed restore of a binding now reports its own error.
 - The UMA resource-server example never answered a request (Ktor inside `runBlocking`), named the
   tenant by slug and had no client able to ask for decisions; it now runs.
 - OPAQUE: a password containing a NUL character is refused with a `NetworkError` before the native

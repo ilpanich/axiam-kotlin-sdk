@@ -11,9 +11,15 @@ import kotlinx.coroutines.runBlocking
  *
  * A manifest states what should exist. It is not a diff and not a migration:
  * running it against a tenant that already matches writes nothing, and running
- * it twice is the same as running it once. What it never does is delete —
+ * it twice is the same as running it once. It deletes no role, user or resource:
  * something the manifest does not mention is something the manifest has no
- * opinion about, not something it wants gone (§27.6 rule 4).
+ * opinion about (§27.6 rule 4).
+ *
+ * The one exception is a role binding (§27.6.1, contract 1.75). The scopes
+ * listed for a subject and role are the complete list, so an assignment of that
+ * role on any other scope is removed. Run without `--apply` first and read the
+ * `REMOVE` lines. Several scopes for one role need an AXIAM server implementing
+ * contract 1.75.
  *
  * Run: `AXIAM_BASE_URL=... AXIAM_TENANT=... AXIAM_ADMIN=... AXIAM_ADMIN_PASSWORD=...
  * ./gradlew runManagementManifestExample --args="--apply"`
@@ -47,7 +53,10 @@ object ManagementManifestExample {
             .grant("editor", "purge", "deny")
             .group("staff", "Staff", "Everyone in the company", "editor")
             .user("alice", "alice", "alice@example.test", Sensitive.of("correct-horse-battery"))
-            .assignRole("alice", "editor")
+            // One role on two resources. These two are alice's complete list of scopes for
+            // "editor": a tenant-wide "editor" assignment made earlier is planned as REMOVE.
+            .assignRole("alice", ManagementManifest.RoleBinding.at("editor", "docs"))
+            .assignRole("alice", ManagementManifest.RoleBinding.at("editor", "archive"))
             .addToGroup("alice", "staff")
             .build()
 

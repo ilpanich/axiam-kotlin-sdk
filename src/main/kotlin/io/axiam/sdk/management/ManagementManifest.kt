@@ -1,7 +1,7 @@
 package io.axiam.sdk.management
 
 import io.axiam.sdk.Sensitive
-import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.management.models.NetworkSegmentKind
 import io.axiam.sdk.management.models.RadiusServiceType
 import io.axiam.sdk.management.models.RadiusTerminationAction
@@ -16,9 +16,9 @@ import kotlinx.serialization.json.JsonElement
  * migration: reconciling it against a tenant that already matches writes
  * nothing, and reconciling it twice is the same as reconciling it once.
  *
- * What it never does is delete. Something the manifest does not mention is
- * something the manifest has no opinion about, not something it wants gone
- * (§27.6 rule 4) — otherwise adopting a manifest for five roles would be a
+ * It deletes no role, user or resource. Something the manifest does not mention
+ * is something the manifest has no opinion about, not something it wants gone
+ * (§27.6 rule 4); the one exception is a role binding, see [RoleBinding] — otherwise adopting a manifest for five roles would be a
  * request to remove every other role in the tenant.
  *
  * Keys (`docs`, `editor`, `alice`) are **manifest-local** and never reach the
@@ -58,6 +58,13 @@ data class ManagementManifest(
      * names a resource and whether the assignment reaches that resource's
      * descendants ([Scoped.inherit], `true` — the default — unless stated
      * `false`).
+     *
+     * One subject may hold one role on several scopes: repeat the role with a different
+     * resource, tenant-wide counting as a scope of its own (contract 1.75; moving or adding a
+     * scope needs an AXIAM server implementing it). The scopes listed for a subject and role are
+     * the **complete** list: `apply` removes an assignment of that role on any other scope, so run
+     * `plan` first and read its `REMOVE` entries. A role a subject's list does not name is left
+     * alone.
      *
      * A closed `sealed interface` rather than one class with a nullable
      * `resource`, so a `when` naming both is exhaustive at compile time and a
@@ -679,11 +686,11 @@ data class ManagementManifest(
          * Assembles the manifest, or throws if any back-reference is dangling.
          *
          * @return the assembled manifest
-         * @throws NetworkError if any call named a key that was never declared
+         * @throws ValidationError if any call named a key that was never declared
          */
         fun build(): ManagementManifest {
             if (problems.isNotEmpty()) {
-                throw NetworkError(
+                throw ValidationError(
                     "this manifest cannot be built:\n  - " + problems.joinToString("\n  - ") +
                         "\n\nEvery problem is listed rather than only the first: fixing them one " +
                         "build at a time is the slowest possible way to learn about six of them.",

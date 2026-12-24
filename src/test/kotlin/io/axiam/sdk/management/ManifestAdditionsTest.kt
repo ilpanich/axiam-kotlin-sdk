@@ -34,7 +34,7 @@ import java.util.UUID
  * responses, because the property that matters — `apply(m)` then `plan(m)` is
  * all `NoChange` (§27.6 rule 6) — only means something when the second read
  * sees what the first write did. The fake keeps the server's rules the
- * manifest depends on: one assignment per (subject, role), a resource's
+ * manifest depends on: one assignment per (subject, role, resource), a resource's
  * metadata replaced whole, `{}` for a resource created without any, and a
  * `client_secret` returned by `create` and never again. Mirrors the reference
  * (Rust) `tests/manifest_additions_test.rs`.
@@ -77,6 +77,12 @@ class ManifestAdditionsTest {
         val assignments = mutableListOf<FakeAssignment>()
         /** Refuse an assign naming this resource, with a 400 — the fault the restore test needs. */
         var refuseAssignAt: UUID? = null
+        /** Refuse this many assigns with a 400, whatever they name. */
+        var refuseAssigns = 0
+        /** Refuse every unassign. */
+        var refuseUnassign = false
+        /** A pre-1.75 server: one assignment per (subject, role). */
+        var oneScopePerRole = false
 
         fun seedResource(name: String, metadata: JsonObject = JsonObject(emptyMap()), resourceType: String = "site"): UUID {
             val id = UUID.randomUUID()
@@ -324,7 +330,15 @@ class ManifestAdditionsTest {
                 if (resourceId != null && resourceId == tenant.refuseAssignAt) {
                     return json(400, "resource refuses this assignment")
                 }
-                if (tenant.assignments.any { it.role == roleId && it.subject == subject }) {
+                if (tenant.refuseAssigns > 0) {
+                    tenant.refuseAssigns--
+                    return json(400, "assignment refused")
+                }
+                if (tenant.assignments.any {
+                        it.role == roleId && it.subject == subject &&
+                            (tenant.oneScopePerRole || it.resourceId == resourceId)
+                    }
+                ) {
                     return json(409, "already assigned")
                 }
                 val inherit = b["inherit"]?.jsonPrimitive?.content?.toBoolean() ?: true
@@ -339,6 +353,7 @@ class ManifestAdditionsTest {
                 val kind = segments[2]
                 val subject = UUID.fromString(segments[3])
                 val resourceParam = request.requestUrl?.queryParameter("resource_id")?.let { UUID.fromString(it) }
+                if (tenant.refuseUnassign) return json(400, "unassign refused")
                 val before = tenant.assignments.size
                 tenant.assignments.removeAll {
                     it.role == roleId && it.kind == kind && it.subject == subject && it.resourceId == resourceParam
@@ -484,126 +499,355 @@ class ManifestAdditionsTest {
     }
 
     @Test
-    fun `a changed binding is unassign then assign and keeps tenant_scope`() = runBlocking {
-        val oldSite = tenant.seedResource("site-1")
-        tenant.seedResource("site-2")
+    fun `a changed inherit is unassign then assign and keeps tenant_scope`() = runBlocking {
+        val site = tenant.seedResource("site-1")
         val role = tenant.seedRole("Concierge")
         val user = tenant.seedUser("ann")
         val scope = UUID.randomUUID()
-        tenant.seedAssignment(FakeAssignment("users", role, user, oldSite, true, listOf(scope)))
-        val manifest = ManagementManifest(
-            resources = listOf(
-                ManagementManifest.ResourceSpec("s1", "site-1", "site"),
-                ManagementManifest.ResourceSpec("s2", "site-2", "site"),
-            ),
-            roles = listOf(ManagementManifest.RoleSpec("concierge", "Concierge", "Concierge")),
-            users = listOf(
-                ManagementManifest.UserSpec(
-                    "ann", "ann", "ann@example.com",
-                    roles = listOf(ManagementManifest.RoleBinding.at("concierge", "s2")),
-                ),
-            ),
-        )
+        tenant.seedAssignment(FakeAssignment("users", role, user, site, true, listOf(scope)))
+        val manifest = binding("users", ManagementManifest.RoleBinding.atOnly("concierge", "s1"))
 
-        val plan = client.management().manifest().plan(manifest)
-        val binding = plan.actions.first { it.target == ManagementPlan.Target.USER_ROLE }
-        assertEquals(ManagementPlan.Change.UPDATE, binding.change)
+        assertEquals(listOf(ManagementPlan.Change.UPDATE), bindingChanges(manifest))
 
         val at = mark()
         val report = client.management().manifest().apply(manifest)
         assertTrue(report.isComplete, "${report.failure}")
         val sent = writesSince(at).filter { it.method != "GET" }
-        assertEquals(2, sent.size, "one unassign, one assign")
-        assertEquals("DELETE", sent[0].method, "unassign first")
-        assertTrue(sent[0].requestUrl.toString().contains(oldSite.toString()))
-        assertEquals("POST", sent[1].method, "then assign")
-        assertEquals(
-            kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(scope.toString())) },
-            body(sent[1])["tenant_scope"],
-            "§27.6.1: tenant_scope is carried across, not dropped",
-        )
+        assertEquals(listOf("DELETE", "POST"), sent.map { it.method }, "unassign then assign")
+        assertEquals(site.toString(), sent[0].requestUrl!!.queryParameter("resource_id"))
+        assertEquals(listOf(scope), tenant.assignments.single().tenantScope, "tenant_scope is carried across")
         assertTrue(client.management().manifest().plan(manifest).isConverged)
     }
 
     @Test
     fun `a failed reassignment restores the previous binding`() = runBlocking {
-        val oldSite = tenant.seedResource("site-1")
-        val newSite = tenant.seedResource("site-2")
+        val site = tenant.seedResource("site-1")
         val role = tenant.seedRole("Concierge")
         val user = tenant.seedUser("ann")
         val scope = UUID.randomUUID()
-        tenant.seedAssignment(FakeAssignment("users", role, user, oldSite, false, listOf(scope)))
-        tenant.refuseAssignAt = newSite
-        val manifest = ManagementManifest(
-            resources = listOf(
-                ManagementManifest.ResourceSpec("s1", "site-1", "site"),
-                ManagementManifest.ResourceSpec("s2", "site-2", "site"),
-            ),
-            roles = listOf(ManagementManifest.RoleSpec("concierge", "Concierge", "Concierge")),
-            users = listOf(
-                ManagementManifest.UserSpec(
-                    "ann", "ann", "ann@example.com",
-                    roles = listOf(ManagementManifest.RoleBinding.at("concierge", "s2")),
-                ),
-            ),
-        )
+        tenant.seedAssignment(FakeAssignment("users", role, user, site, false, listOf(scope)))
+        tenant.refuseAssigns = 1
 
-        val report = client.management().manifest().apply(manifest)
+        val report = client.management().manifest()
+            .apply(binding("users", ManagementManifest.RoleBinding.at("concierge", "s1")))
 
         val outcome = report.steps.first { it.action.target == ManagementPlan.Target.USER_ROLE }.outcome
         assertEquals(ApplyReport.Status.BINDING_UPDATE_FAILED, outcome.status)
-        assertTrue(outcome.message!!.contains("refuses"), outcome.message!!)
+        assertTrue(outcome.message!!.contains("refused"), outcome.message!!)
         assertEquals(true, outcome.restoreSucceeded, "the previous binding is back")
         assertFalse(report.isComplete)
-        val held = tenant.assignments.first { it.subject == user }
-        assertEquals(oldSite, held.resourceId)
+        val held = tenant.assignments.single()
+        assertEquals(site, held.resourceId)
         assertFalse(held.inherit, "same inherit")
         assertEquals(listOf(scope), held.tenantScope, "same tenant_scope")
     }
 
     @Test
-    fun `one role bound twice to one subject is refused with no wire call`() = runBlocking {
+    fun `a failed restore reports its own error`() = runBlocking {
+        val site = tenant.seedResource("site-1")
+        val role = tenant.seedRole("Concierge")
+        tenant.seedAssignment(FakeAssignment("users", role, tenant.seedUser("ann"), site, false, null))
+        tenant.refuseAssigns = 2
+
+        val outcome = client.management().manifest()
+            .apply(binding("users", ManagementManifest.RoleBinding.at("concierge", "s1"))).failure!!.outcome
+
+        assertEquals(false, outcome.restoreSucceeded)
+        assertTrue(outcome.message!!.contains("restoring it also failed"), outcome.message!!)
+    }
+
+    // -------------------------------------------------------------------
+    // §27.9, one role on several scopes (contract 1.75)
+    // -------------------------------------------------------------------
+
+    private val kinds = listOf("users", "groups", "service-accounts")
+
+    /** One subject of [kind] holding [bindings] of role `concierge`; `s1`/`s2` are `site-1`/`site-2`. */
+    private fun binding(kind: String, vararg bindings: ManagementManifest.RoleBinding): ManagementManifest {
+        val roles = bindings.toList()
+        val used = roles.filterIsInstance<ManagementManifest.RoleBinding.Scoped>().map { it.resource }.toSet()
+        return ManagementManifest(
+            resources = listOf("s1" to "site-1", "s2" to "site-2")
+                .filter { it.first in used }
+                .map { ManagementManifest.ResourceSpec(it.first, it.second, "site") },
+            roles = listOf(ManagementManifest.RoleSpec("concierge", "Concierge", "Concierge")),
+            users = if (kind == "users") {
+                listOf(ManagementManifest.UserSpec("ann", "ann", "ann@example.com", roles = roles))
+            } else {
+                emptyList()
+            },
+            groups = if (kind == "groups") {
+                listOf(ManagementManifest.GroupSpec("staff", "Staff", "Staff", roles = roles))
+            } else {
+                emptyList()
+            },
+            serviceAccounts = if (kind == "service-accounts") {
+                listOf(ManagementManifest.ServiceAccountSpec("gate", "gate-controller", roles = roles))
+            } else {
+                emptyList()
+            },
+        )
+    }
+
+    private fun seedSubject(kind: String): UUID = when (kind) {
+        "users" -> tenant.seedUser("ann")
+        "groups" -> tenant.seedGroup("Staff")
+        else -> tenant.seedServiceAccount("gate-controller")
+    }
+
+    private fun resetTenant() {
+        with(tenant) {
+            listOf(resources, roles, groups, users, serviceAccounts, assignments).forEach { it.clear() }
+            refuseAssignAt = null
+            refuseUnassign = false
+        }
+    }
+
+    private fun bindingActions(manifest: ManagementManifest) = runBlocking {
+        client.management().manifest().plan(manifest).actions.filter { it.target.name.endsWith("_ROLE") }
+    }
+
+    private fun bindingChanges(manifest: ManagementManifest) = bindingActions(manifest).map { it.change }
+
+    private fun bindingWrites(from: Int) =
+        writesSince(from).filter { it.method != "GET" && it.requestUrl!!.encodedPath.startsWith("/api/v1/roles/") }
+
+    private fun resourceNamed(write: RecordedRequest): UUID? =
+        if (write.method == "DELETE") {
+            write.requestUrl!!.queryParameter("resource_id")?.let(UUID::fromString)
+        } else {
+            body(write)["resource_id"]?.jsonPrimitive?.content?.let(UUID::fromString)
+        }
+
+    @Test
+    fun `one role at two resources and tenant-wide is three creates and then converges`() = runBlocking {
+        for (kind in kinds) {
+            resetTenant()
+            tenant.seedResource("site-1")
+            tenant.seedResource("site-2")
+            tenant.seedRole("Concierge")
+            seedSubject(kind)
+            val manifest = binding(
+                kind,
+                ManagementManifest.RoleBinding.at("concierge", "s1"),
+                ManagementManifest.RoleBinding.at("concierge", "s2"),
+                ManagementManifest.RoleBinding.of("concierge"),
+            )
+            assertEquals(List(3) { ManagementPlan.Change.CREATE }, bindingChanges(manifest), kind)
+            val at = mark()
+            val report = client.management().manifest().apply(manifest)
+            assertTrue(report.isComplete, "${report.failure}")
+            val assigns = bindingWrites(at)
+            assertEquals(3, assigns.size, kind)
+            assertTrue(assigns.none { "tenant_scope" in body(it) }, "a first assignment sends none")
+            assertTrue(client.management().manifest().plan(manifest).isConverged, kind)
+        }
+    }
+
+    @Test
+    fun `a move assigns the new scope first and then removes the old one`() = runBlocking {
+        for (kind in kinds) {
+            resetTenant()
+            val a = tenant.seedResource("site-1")
+            val b = tenant.seedResource("site-2")
+            val role = tenant.seedRole("Concierge")
+            val subject = seedSubject(kind)
+            tenant.seedAssignment(FakeAssignment(kind, role, subject, a, true, null))
+            val manifest = binding(kind, ManagementManifest.RoleBinding.at("concierge", "s2"))
+
+            val before = mark()
+            val actions = bindingActions(manifest)
+            assertEquals(
+                listOf(ManagementPlan.Change.CREATE, ManagementPlan.Change.REMOVE),
+                actions.map { it.change },
+                kind,
+            )
+            assertTrue(actions[1].summary.contains("$a"), "an undeclared resource is named by id: ${actions[1]}")
+            assertTrue(writesSince(before).all { it.method == "GET" }, "plan writes nothing")
+
+            // A refused assign: nothing is unassigned.
+            tenant.refuseAssignAt = b
+            var at = mark()
+            val refused = client.management().manifest().apply(manifest)
+            assertFalse(refused.isComplete)
+            assertEquals(listOf("POST"), bindingWrites(at).map { it.method }, kind)
+            assertEquals(listOf(a), tenant.assignments.map { it.resourceId })
+
+            // A refused unassign: the outcome says what remains, and nothing else follows.
+            tenant.refuseAssignAt = null
+            tenant.refuseUnassign = true
+            at = mark()
+            val kept = client.management().manifest().apply(manifest)
+            val failure = kept.failure!!
+            assertEquals(ApplyReport.Status.FAILED, failure.outcome.status)
+            assertTrue(failure.outcome.message!!.contains("remains"), failure.outcome.message!!)
+            assertEquals(listOf("POST", "DELETE"), bindingWrites(at).map { it.method }, kind)
+
+            // Run again: only the removal is left.
+            tenant.refuseUnassign = false
+            at = mark()
+            val report = client.management().manifest().apply(manifest)
+            assertTrue(report.isComplete, "${report.failure}")
+            assertEquals(listOf(a), bindingWrites(at).map(::resourceNamed))
+            assertTrue(report.steps.any { it.outcome.status == ApplyReport.Status.REMOVED })
+            assertEquals(1, report.changedCount)
+            assertEquals(listOf(b), tenant.assignments.map { it.resourceId })
+        }
+    }
+
+    @Test
+    fun `the listed scopes are the complete list and the tenant-wide one is removed first`() = runBlocking {
+        for (kind in kinds) {
+            resetTenant()
+            val a = tenant.seedResource("site-1")
+            val b = tenant.seedResource("site-2")
+            val c = tenant.seedResource("site-3")
+            val role = tenant.seedRole("Concierge")
+            val other = tenant.seedRole("Gardener")
+            val subject = seedSubject(kind)
+            val bystander = when (kind) {
+                "users" -> tenant.seedUser("bob")
+                "groups" -> tenant.seedGroup("Visitors")
+                else -> tenant.seedServiceAccount("lift-controller")
+            }
+            for (resource in listOf(c, a, b, null)) {
+                tenant.seedAssignment(FakeAssignment(kind, role, subject, resource, true, null))
+            }
+            tenant.seedAssignment(FakeAssignment(kind, other, subject, a, true, null))
+            tenant.seedAssignment(FakeAssignment(kind, role, bystander, a, true, null))
+            val manifest = binding(kind, ManagementManifest.RoleBinding.at("concierge", "s2"))
+
+            assertEquals(
+                listOf(ManagementPlan.Change.NO_CHANGE) + List(3) { ManagementPlan.Change.REMOVE },
+                bindingChanges(manifest),
+                kind,
+            )
+            val at = mark()
+            assertTrue(client.management().manifest().apply(manifest).isComplete)
+            val removed = bindingWrites(at)
+            assertTrue(removed.all { it.method == "DELETE" && "$subject" in it.requestUrl!!.encodedPath })
+            assertEquals(listOf<UUID?>(null) + listOf(a, c).sortedBy { it.toString() }, removed.map(::resourceNamed))
+            assertEquals(
+                setOf(role to b, other to a, role to a),
+                tenant.assignments.map { it.role to it.resourceId }.toSet(),
+                "another role and another subject are untouched",
+            )
+        }
+        // A subject that names no role loses nothing.
+        resetTenant()
+        val role = tenant.seedRole("Concierge")
+        tenant.seedAssignment(FakeAssignment("users", role, tenant.seedUser("ann"), null, true, null))
+        assertEquals(emptyList<ManagementPlan.Change>(), bindingChanges(binding("users")))
+    }
+
+    @Test
+    fun `both held scopes are read and a flipped inherit on one is the only update`() = runBlocking {
+        val a = tenant.seedResource("site-1")
+        val b = tenant.seedResource("site-2")
+        val role = tenant.seedRole("Concierge")
+        val user = tenant.seedUser("ann")
+        tenant.seedAssignment(FakeAssignment("users", role, user, a, true, null))
+        tenant.seedAssignment(FakeAssignment("users", role, user, b, true, null))
+        val s1 = ManagementManifest.RoleBinding.at("concierge", "s1")
+
+        assertEquals(
+            List(2) { ManagementPlan.Change.NO_CHANGE },
+            bindingChanges(binding("users", s1, ManagementManifest.RoleBinding.at("concierge", "s2"))),
+        )
+        assertEquals(
+            listOf(ManagementPlan.Change.NO_CHANGE, ManagementPlan.Change.UPDATE),
+            bindingChanges(binding("users", s1, ManagementManifest.RoleBinding.atOnly("concierge", "s2"))),
+        )
+    }
+
+    @Test
+    fun `a new assignment carries the tenant_scope the others share and plan refuses when they differ`() =
+        runBlocking {
+            val a = tenant.seedResource("site-1")
+            val b = tenant.seedResource("site-2")
+            val role = tenant.seedRole("Concierge")
+            val user = tenant.seedUser("ann")
+            val tenants = listOf(UUID.randomUUID(), UUID.randomUUID())
+            tenant.seedAssignment(FakeAssignment("users", role, user, a, true, tenants))
+            tenant.seedAssignment(FakeAssignment("users", role, user, null, true, tenants.reversed()))
+            val manifest = binding(
+                "users",
+                ManagementManifest.RoleBinding.of("concierge"),
+                ManagementManifest.RoleBinding.at("concierge", "s1"),
+                ManagementManifest.RoleBinding.at("concierge", "s2"),
+            )
+            val created = bindingActions(manifest).first { it.change == ManagementPlan.Change.CREATE }
+            assertTrue(created.summary.contains("tenant_scope"), created.summary)
+            assertTrue(client.management().manifest().apply(manifest).isComplete)
+            assertEquals(tenants.toSet(), tenant.assignments.first { it.resourceId == b }.tenantScope!!.toSet())
+
+            // Different values: nothing to carry.
+            tenant.assignments.removeAll { it.resourceId != a }
+            tenant.seedAssignment(FakeAssignment("users", role, user, null, true, listOf(tenants[0])))
+            val before = mark()
+            val error = assertThrows(io.axiam.sdk.errors.ValidationError::class.java) {
+                runBlocking { client.management().manifest().apply(manifest) }
+            }
+            assertTrue(error.message!!.contains("'ann'") && error.message!!.contains("'concierge'"), error.message)
+            assertTrue(writesSince(before).all { it.method == "GET" })
+
+            // Removing one needs no choice.
+            assertEquals(
+                listOf(ManagementPlan.Change.NO_CHANGE, ManagementPlan.Change.REMOVE),
+                bindingChanges(binding("users", ManagementManifest.RoleBinding.at("concierge", "s1"))),
+            )
+        }
+
+    @Test
+    fun `a resource the manifest is about to create matches no assignment`() = runBlocking {
+        val role = tenant.seedRole("Concierge")
+        val user = tenant.seedUser("ann")
+        tenant.seedAssignment(FakeAssignment("users", role, user, null, true, null))
+        val manifest = binding("users", ManagementManifest.RoleBinding.at("concierge", "s1"))
+
+        assertEquals(listOf(ManagementPlan.Change.CREATE, ManagementPlan.Change.REMOVE), bindingChanges(manifest))
+        val report = client.management().manifest().apply(manifest)
+        assertTrue(report.isComplete, "${report.failure}")
+        assertEquals(listOf(tenant.resources.single().id), tenant.assignments.map { it.resourceId })
+    }
+
+    @Test
+    fun `an older server's conflict stops the move with the old assignment in place`() = runBlocking {
+        val a = tenant.seedResource("site-1")
+        tenant.seedResource("site-2")
+        val role = tenant.seedRole("Concierge")
+        val user = tenant.seedUser("ann")
+        tenant.seedAssignment(FakeAssignment("users", role, user, a, true, null))
+        tenant.oneScopePerRole = true
+        val manifest = binding("users", ManagementManifest.RoleBinding.at("concierge", "s2"))
+
+        val at = mark()
+        val report = client.management().manifest().apply(manifest)
+
+        assertTrue(report.failure!!.outcome.message!!.contains("1.75"), report.failure!!.outcome.message!!)
+        assertEquals(listOf("POST"), bindingWrites(at).map { it.method }, "no unassign")
+        assertEquals(listOf(a), tenant.assignments.map { it.resourceId })
+    }
+
+    @Test
+    fun `one role bound twice on one scope is refused with no wire call`() = runBlocking {
         val before = mark()
-        val manifest = ManagementManifest(
-            resources = listOf(
-                ManagementManifest.ResourceSpec("s1", "site-1", "site"),
-                ManagementManifest.ResourceSpec("s2", "site-2", "site"),
+        for ((place, bindings) in listOf(
+            "resource 's1'" to listOf(
+                ManagementManifest.RoleBinding.at("concierge", "s1"),
+                ManagementManifest.RoleBinding.atOnly("concierge", "s1"),
             ),
-            roles = listOf(ManagementManifest.RoleSpec("resident", "Resident", "Lives here")),
-            users = listOf(
-                ManagementManifest.UserSpec(
-                    "ann", "ann", "ann@example.com",
-                    roles = listOf(
-                        ManagementManifest.RoleBinding.at("resident", "s1"),
-                        ManagementManifest.RoleBinding.at("resident", "s2"),
-                    ),
-                ),
-            ),
-        )
-
-        val err = assertThrows(io.axiam.sdk.errors.NetworkError::class.java) {
-            runBlocking { client.management().manifest().plan(manifest) }
+            "tenant-wide" to List(2) { ManagementManifest.RoleBinding.of("concierge") },
+        )) {
+            for (kind in kinds) {
+                val error = assertThrows(io.axiam.sdk.errors.ValidationError::class.java) {
+                    runBlocking { client.management().manifest().plan(binding(kind, *bindings.toTypedArray())) }
+                }
+                assertTrue(error.message!!.contains("'concierge' "), error.message)
+                assertTrue(error.message!!.contains(place), error.message)
+            }
         }
-        assertTrue(err.message!!.contains("'ann'") && err.message!!.contains("'resident'"), err.message!!)
         assertEquals(before, mark(), "zero wire calls")
-
-        val mixed = ManagementManifest(
-            resources = listOf(ManagementManifest.ResourceSpec("s1", "site-1", "site")),
-            roles = listOf(ManagementManifest.RoleSpec("resident", "Resident", "Lives here")),
-            groups = listOf(
-                ManagementManifest.GroupSpec(
-                    "g", "G", "G",
-                    roles = listOf(
-                        ManagementManifest.RoleBinding.of("resident"),
-                        ManagementManifest.RoleBinding.at("resident", "s1"),
-                    ),
-                ),
-            ),
-        )
-        assertThrows(io.axiam.sdk.errors.NetworkError::class.java) {
-            runBlocking { client.management().manifest().plan(mixed) }
-        }
-        assertEquals(before, mark())
     }
 
     @Test
@@ -626,25 +870,16 @@ class ManifestAdditionsTest {
     }
 
     @Test
-    fun `a plain binding over a scoped assignment is an update`() = runBlocking {
+    fun `a plain binding over a scoped assignment is a create and a remove`() = runBlocking {
         val site = tenant.seedResource("site-1")
-        val role = tenant.seedRole("Resident")
+        val role = tenant.seedRole("Concierge")
         val user = tenant.seedUser("ann")
         tenant.seedAssignment(FakeAssignment("users", role, user, site, true, null))
 
-        val plan = client.management().manifest().plan(
-            ManagementManifest(
-                roles = listOf(ManagementManifest.RoleSpec("resident", "Resident", "Resident")),
-                users = listOf(
-                    ManagementManifest.UserSpec(
-                        "ann", "ann", "ann@example.com",
-                        roles = listOf(ManagementManifest.RoleBinding.of("resident")),
-                    ),
-                ),
-            ),
+        assertEquals(
+            listOf(ManagementPlan.Change.CREATE, ManagementPlan.Change.REMOVE),
+            bindingChanges(binding("users", ManagementManifest.RoleBinding.of("concierge"))),
         )
-        val binding = plan.actions.first { it.target == ManagementPlan.Target.USER_ROLE }
-        assertEquals(ManagementPlan.Change.UPDATE, binding.change)
     }
 
     // -------------------------------------------------------------------
@@ -758,9 +993,9 @@ class ManifestAdditionsTest {
         assertTrue(plan.isConverged, "apply then plan must converge (§27.6 rule 6)")
     }
 
-    /** A guard that the fake itself enforces UNIQUE(subject, role), so the tests above are not passing against a fake more permissive than the server. */
+    /** A guard that the fake itself enforces UNIQUE(subject, role, resource), so the tests above are not passing against a fake more permissive than the server. */
     @Test
-    fun `the fake enforces one assignment per subject and role`() = runBlocking {
+    fun `the fake enforces one assignment per subject, role and resource`() = runBlocking {
         val role = tenant.seedRole("R")
         val user = tenant.seedUser("u")
         val url = server.url("/api/v1/roles/$role/users")

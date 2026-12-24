@@ -1,6 +1,6 @@
 package io.axiam.sdk.management
 
-import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.management.models.NetworkSegmentKind
 import io.axiam.sdk.management.models.RadiusServiceType
 import io.axiam.sdk.management.models.RadiusTerminationAction
@@ -85,7 +85,7 @@ internal object ManifestValidation {
         network(manifest.network, problems)
 
         if (problems.isNotEmpty()) {
-            throw NetworkError(
+            throw ValidationError(
                 "this manifest cannot be reconciled:\n  - " + problems.joinToString("\n  - ") +
                     "\n\nNothing was sent: §27.6 rule 1 refuses a manifest before the first " +
                     "request rather than part-way through an apply.",
@@ -97,11 +97,10 @@ internal object ManifestValidation {
      * Shared reference/consistency checks for a subject's [ManagementManifest.RoleBinding]
      * list — groups, users and service accounts alike (§27.6.1 item 2).
      *
-     * Two checks beyond "does the key exist": one role bound MORE THAN ONCE to
-     * one subject (plain and scoped both count — `has_role` is
-     * `UNIQUE(subject, role)`, so a second binding of the same role is a state
-     * the server cannot hold, refused here rather than as a 409 half-way
-     * through an apply), and a GLOBAL role bound `inherit: false` (a global
+     * Two checks beyond "does the key exist": one role bound twice to one
+     * subject at the same resource, or twice tenant-wide (the server keys an
+     * assignment on (subject, role, resource), whatever `inherit` says, so this
+     * is refused here rather than as a 409 half-way through an apply), and a GLOBAL role bound `inherit: false` (a global
      * role has no resource to stop at).
      */
     private fun bindings(
@@ -113,7 +112,7 @@ internal object ManifestValidation {
         problems: MutableList<String>,
     ) {
         for ((subjectKey, roleBindings) in subjects) {
-            val seenRoles = mutableSetOf<String>()
+            val seen = mutableSetOf<Pair<String, String?>>()
             for (binding in roleBindings) {
                 if (binding.role !in roleKeys) {
                     problems += "$what '$subjectKey' holds role '${binding.role}', which no role declares"
@@ -129,10 +128,11 @@ internal object ManifestValidation {
                             "stop at (§27.6.1 item 2)"
                     }
                 }
-                if (!seenRoles.add(binding.role)) {
-                    problems += "$what '$subjectKey' binds role '${binding.role}' more than once " +
-                        "(plain and/or scoped); one subject can hold one role at most once " +
-                        "(has_role is UNIQUE(subject, role))"
+                val resource = (binding as? ManagementManifest.RoleBinding.Scoped)?.resource
+                if (!seen.add(binding.role to resource)) {
+                    val place = resource?.let { "on resource '$it'" } ?: "tenant-wide"
+                    problems += "$what '$subjectKey' binds role '${binding.role}' $place more than once; " +
+                        "a subject holds a role at most once per scope"
                 }
             }
         }

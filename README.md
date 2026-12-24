@@ -2423,8 +2423,8 @@ if (!plan.isConverged) {
   grants that name them, roles before the assignments; the builder checks back-references as they
   are made, so a grant naming a role that no `role(...)` call has declared is refused at `build()` —
   before any request, and reporting every problem at once rather than the first.
-- **Omission is never deletion.** A manifest states what should exist. A role it does not mention is
-  a role it has no opinion about (§27.6 rule 4).
+- **`apply` deletes no role, user or resource.** A role the manifest does not mention is a role it
+  has no opinion about (§27.6 rule 4). **It does remove role assignments**: see below.
 - **`apply` stops at the first failure and does not roll back** (§27.6 rule 7). Everything before
   the failure stands; everything after it is reported as `NOT_ATTEMPTED`. An automatic rollback
   would be a second unreviewed batch of writes issued at exactly the moment the tenant is in an
@@ -2458,9 +2458,24 @@ val manifest = ManagementManifest.builder()
     .build()
 ```
 
-One role bound more than once to one subject — plain and/or scoped — is refused at `plan()`/
-`apply()`, still before any request: `has_role` is `UNIQUE(subject, role)`, so a second binding is
-a state the server cannot hold. A **global** role bound `atOnly` (or, equivalently, any scoped
+**One role on several scopes (contract 1.75).** A subject may be bound to one role at several
+resources, and tenant-wide as well: repeat the role with each. A binding's key is (subject, role,
+resource), and **for a subject and role the manifest names, the scopes listed are the complete list:
+`apply` removes an assignment of that role on any scope that is not listed** (`Change.REMOVE`,
+`Status.REMOVED`). That includes assignments made by hand, so **run `plan` first** and read the
+`REMOVE` entries. A role a subject's list does not name, and a subject with no roles, lose nothing.
+Within one subject and role, new scopes are assigned before old ones are removed, so a move never
+leaves the subject without access; a failed removal leaves both, and running `apply` again removes
+it. A new assignment carries the `tenant_scope` the subject's other assignments of the role share;
+if they differ, `plan` throws `ValidationError`. In an organization's scope, a first assignment sends
+none and reaches every tenant of the organization.
+
+**Moving a role, or giving it a second scope, needs an AXIAM server implementing contract 1.75.**
+An older server answers the new assignment with `409`: `apply` stops there and the old assignment
+stays.
+
+The same scope stated twice for one subject and role (two plain bindings included) is refused with
+`ValidationError` at `plan()`/`apply()`, before any request. A **global** role bound `atOnly` (or, equivalently, any scoped
 binding with `inherit: false`) is refused the same way — it has no resource to stop at.
 `build()` only catches a dangling key reference; these two checks need the whole manifest and run
 in `ManifestValidation`, which `plan()` and `apply()` both call first.
@@ -2480,8 +2495,8 @@ for ((action, created) in report.createdServiceAccounts()) {
 }
 ```
 
-**Rebinding a role is unassign-then-assign, not a single call.** A binding `Update` — the
-manifest's desired resource/`inherit`/`tenant_scope` differ from the server's — first unassigns
+**Changing `inherit` is unassign-then-assign.** A binding `Update` — the same scope with another
+`inherit` — first unassigns
 the previous binding, then assigns the new one, carrying the previous binding's `tenant_scope`
 across. If the assign half fails, the previous binding is re-assigned so the subject is never left
 holding neither, and the step reports `ApplyReport.Status.BINDING_UPDATE_FAILED` with
@@ -2534,8 +2549,8 @@ val manifest = ManagementManifest.builder()
   `StepOutcome.reasonCode` carries the body's `reason_code` (`stale_version`, `strands_profile`,
   `duplicate_vlan`, … or a value this SDK has not seen, verbatim); the recovery is to run `apply`
   again, which re-reads. Branch on it, never on the message.
-- **No pruning.** This SDK implements §27.6 rule 4's opt-in for no namespace — `apply` never
-  deletes — so a segment or profile the manifest does not state is neither reported nor removed, and
+- **No pruning.** This SDK implements §27.6 rule 4's opt-in for no namespace — the only thing
+  `apply` removes is a role assignment on a scope the manifest does not list (§27.6.1) — so a segment or profile the manifest does not state is neither reported nor removed, and
   `delete_segment` / `delete_profile` are used imperatively.
 
 **Declined: `webhooks` in the manifest (§27.6, "webhooks stays named and unspecified").** The
