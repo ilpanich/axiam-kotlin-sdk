@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A refresh still in flight when the client logs in, logs out or is closed no longer restores the
+  earlier session's tokens, cookies or CSRF token; the callers waiting on it get `AuthError`
+  (§9 rule 8).
 - A manifest that declares two specs with one natural name (user, group, role, service account) is
   refused before any request (§27.6.1).
 - A blank value in `expectedAudiences` no longer falls back to `expectedAudience`: the list counts

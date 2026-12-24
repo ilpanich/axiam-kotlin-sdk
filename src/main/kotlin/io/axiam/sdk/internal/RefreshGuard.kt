@@ -21,17 +21,22 @@ package io.axiam.sdk.internal
  * failure, as the original throwable instance, and the guard does not
  * re-attempt. The caller must re-authenticate.
  */
-class RefreshGuard {
+class RefreshGuard(
+    // §9 rule 8: a result or a flight of an earlier session is neither handed out nor joined.
+    private val sessionGeneration: () -> Long = { 0L },
+) {
 
     private val flight = SingleFlight<TokenPair>()
 
     // The last successfully refreshed pair. @Volatile so a hot-path reader
     // (cachedAccessToken) sees the refreshing coroutine's write.
     @Volatile
-    private var current: TokenPair? = null
+    private var current: Pair<Long, TokenPair>? = null
+
+    private fun held(): TokenPair? = current?.takeIf { it.first == sessionGeneration() }?.second
 
     /** Non-blocking read of the last cached access token, or `null`. */
-    fun cachedAccessToken(): String? = current?.access
+    fun cachedAccessToken(): String? = held()?.access
 
     /**
      * Visible-for-testing seam; see [SingleFlight.afterPublishHook]. Never set
@@ -66,10 +71,14 @@ class RefreshGuard {
     suspend fun refreshIfNeeded(
         observedAccessToken: String,
         doRefresh: suspend () -> TokenPair,
-    ): TokenPair = flight.run(
-        // Someone already refreshed while we waited for the lock.
-        fastPath = { current?.takeIf { it.access != observedAccessToken } },
-        beforePublish = { current = it },
-        block = doRefresh,
-    )
+    ): TokenPair {
+        val generation = sessionGeneration()
+        return flight.run(
+            key = generation,
+            // Someone already refreshed while we waited for the lock.
+            fastPath = { held()?.takeIf { it.access != observedAccessToken } },
+            beforePublish = { current = generation to it },
+            block = doRefresh,
+        )
+    }
 }

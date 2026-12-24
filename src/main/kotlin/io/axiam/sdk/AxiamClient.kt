@@ -311,6 +311,7 @@ class AxiamClient private constructor(
                     // applied the jar, so it is a network interceptor rather than
                     // living beside the rest of AuthHeaderInterceptor's logic.
                     .addNetworkInterceptor(NoSessionCredentialsNetworkInterceptor())
+                    .addNetworkInterceptor(session::guardSessionCookies)
                     .build()
                 session.attachHttpClient(httpClient)
 
@@ -377,7 +378,7 @@ class AxiamClient private constructor(
                         b.acceptPermissionTokens,
                     ),
                     httpClient = httpClient,
-                    refreshGuard = RefreshGuard(),
+                    refreshGuard = RefreshGuard(session::sessionGeneration),
                     jwksVerifier = JwksVerifier(baseUrl, jwksTls.withIdentity),
                     session = session,
                     oidcSupport = oidcSupport,
@@ -965,7 +966,7 @@ class AxiamClient private constructor(
      */
     suspend fun refresh() {
         ensureOpen()
-        onCredentialChange()
+        decisionMemo.clear() // not onCredentialChange(): a refresh renews the same session
         val observed = session.cachedAccessToken()
             ?: throw AuthError("no access token to refresh — call login() first")
         refreshGuard.refreshIfNeeded(observed) { session.doHttpRefresh(actingTenant) }
@@ -2141,6 +2142,7 @@ class AxiamClient private constructor(
      */
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        session.beginNewSession() // §9 rule 8: a refresh still in flight restores nothing
         decisionMemo.clear()
         httpClient.dispatcher.executorService.shutdown()
         httpClient.connectionPool.evictAll()
@@ -2169,6 +2171,7 @@ class AxiamClient private constructor(
      */
     private fun onCredentialChange() {
         decisionMemo.clear()
+        session.beginNewSession()
     }
 
     // ---- §24 WebAuthn / passkeys — the relying-party layer ---------------

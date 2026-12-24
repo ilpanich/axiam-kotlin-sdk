@@ -143,6 +143,47 @@ class SessionState(
     private fun endpointKey(url: HttpUrl): String =
         "${url.scheme}://${url.host.lowercase()}:${url.port}${url.encodedPath.trimEnd('/')}"
 
+    // CONTRACT.md §9 rule 8: guards generation, and the storing of a refresh response's cookies.
+    private val commitLock = Any()
+    private var generation = 0L
+
+    /** One refresh call: the session it was started for. */
+    private class RefreshAttempt(val generation: Long)
+
+    /** How many times this session has been replaced or ended; an older refresh is discarded. */
+    fun sessionGeneration(): Long = synchronized(commitLock) { generation }
+
+    /** Marks the session as replaced or ended: a login, a logout or a close. */
+    fun beginNewSession() {
+        synchronized(commitLock) { generation++ }
+    }
+
+    /**
+     * The network interceptor behind CONTRACT.md §9 rule 8. It runs below OkHttp's cookie
+     * handling, so it takes the refresh response's cookies and CSRF token off the response and
+     * stores them itself, only while the session that asked is still the current one. Any other
+     * response that sets or clears a session cookie starts a new session.
+     */
+    fun guardSessionCookies(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val attempt = chain.request().tag(RefreshAttempt::class.java)
+        val response = chain.proceed(chain.request())
+        if (attempt == null) {
+            val setsSession = response.headers("Set-Cookie")
+                .any { it.startsWith("$ACCESS_COOKIE=") || it.startsWith("$REFRESH_COOKIE=") }
+            if (setsSession) beginNewSession()
+            return response
+        }
+        synchronized(commitLock) {
+            if (attempt.generation == generation) {
+                val url = response.request.url
+                okhttp3.JavaNetCookieJar(cookieManager)
+                    .saveFromResponse(url, okhttp3.Cookie.parseAll(url, response.headers))
+                response.header("X-CSRF-Token")?.let { csrf.set(it) }
+            }
+        }
+        return response.newBuilder().removeHeader("Set-Cookie").removeHeader("X-CSRF-Token").build()
+    }
+
     fun csrfToken(): String? = csrf.get()
     fun setCsrfToken(token: String) = csrf.set(token)
 
@@ -162,6 +203,7 @@ class SessionState(
 
     /** Resets locally-derived state after logout (the cookie jar is cleared by the server's Set-Cookie). */
     fun clear() {
+        beginNewSession()
         csrf.set(null)
         deviceToken.set(null)
     }
@@ -194,6 +236,7 @@ class SessionState(
      * trigger a nested refresh.
      */
     suspend fun doHttpRefresh(actingTenant: UUID? = null): TokenPair = withContext(Dispatchers.IO) {
+        val attempt = RefreshAttempt(sessionGeneration())
         val observed = cachedAccessToken()
             ?: throw AuthError("no access token to refresh — call login() first")
         val observedClaims = decodeUnverifiedClaims(observed)
@@ -212,6 +255,7 @@ class SessionState(
         }
         val requestBuilder = Request.Builder()
             .url(baseUrl + REFRESH_PATH)
+            .tag(RefreshAttempt::class.java, attempt)
             .post(JSON.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA))
         // CONTRACT.md §5.2 rule 1 (contract 1.51): the acting tenant of whichever
         // handle triggered this refresh — single-flight-shared, but the value is
@@ -242,6 +286,13 @@ class SessionState(
                 newClaims.exp * 1000L
             } else {
                 System.currentTimeMillis()
+            }
+            // Read after the cookies: a newer session's token is never handed out as this one's.
+            if (attempt.generation != sessionGeneration()) {
+                throw AuthError(
+                    "the session changed while it was being refreshed (login, logout or close); " +
+                        "the refresh result was discarded",
+                )
             }
             TokenPair(newAccess, newRefresh, expiresAt)
         }
