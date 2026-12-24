@@ -30,7 +30,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -41,6 +40,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.time.Clock
 import java.time.Duration
 import java.util.Base64
 
@@ -75,9 +75,11 @@ import java.util.Base64
  *   below [MIN_REPLAY_WINDOW], the issuer or audience is blank, or a key
  *   source URL is neither `https` nor `http` on a loopback host
  */
-class SsfReceiver internal constructor(
+class SsfReceiver private constructor(
     private val client: AxiamClient,
     config: SsfReceiverConfig,
+    /** The wall clock a SET's `iat` is judged against (§32.7 step 8). */
+    private val clock: Clock,
     /** The monotonic clock the key cache's lifetime and the refetch limit are measured on. */
     private val nanoTime: () -> Long,
 ) {
@@ -89,13 +91,24 @@ class SsfReceiver internal constructor(
      *   URL is the transmitter root [poll] calls
      * @param config the receiver's issuer, audience, key source and replay policy
      */
-    constructor(client: AxiamClient, config: SsfReceiverConfig) : this(client, config, System::nanoTime)
+    constructor(client: AxiamClient, config: SsfReceiverConfig) : this(client, config, Clock.systemUTC())
+
+    /**
+     * As the two-argument constructor, with the wall [clock] that a SET's `iat`
+     * is judged against. Give a [MemoryReplayStore] the same clock.
+     */
+    constructor(client: AxiamClient, config: SsfReceiverConfig, clock: Clock) :
+        this(client, config, clock, System::nanoTime)
+
+    /** Test seam: also replaces the monotonic clock behind the key cache. */
+    internal constructor(client: AxiamClient, config: SsfReceiverConfig, nanoTime: () -> Long) :
+        this(client, config, Clock.systemUTC(), nanoTime)
 
     private val issuer: String = config.issuer
     private val audience: String = config.audience
     private val keys: SsfKeySource = config.keys
     private val tokenProvider = config.accessTokenProvider
-    private val replayWindow: Duration = config.replayWindow
+    private val replayWindow: Duration = minOf(config.replayWindow, LONGEST_REPLAY_WINDOW)
     private val replayStore: ReplayStore = config.replayStore
     private val bare: OkHttpClient by lazy { Sessionless.of(client.okHttpClient()) }
 
@@ -135,10 +148,12 @@ class SsfReceiver internal constructor(
      *  5. the Ed25519 signature [`invalid_key`];
      *  6. `iss` equal to the configured issuer [`invalid_issuer`];
      *  7. `aud` equal to, or an array containing, the audience [`invalid_audience`];
-     *  8. no `exp`, no `sub`; a non-empty `jti`, a numeric `iat`, an object
-     *     `sub_id`; `events` with exactly one member [`invalid_request`];
-     *  9. a `jti` not seen within the replay window [`replayed`] — recorded
-     *     only once steps 1–8 passed.
+     *  8. no `exp`, no `sub`; a non-empty `jti`, an object `sub_id`; `events`
+     *     with exactly one member; a numeric `iat` no older than the replay
+     *     window and no more than [MAX_IAT_AHEAD] ahead of the wall clock
+     *     [`invalid_request`];
+     *  9. a `jti` not seen before [`replayed`] — recorded only once steps 1–8
+     *     passed, for the replay window plus twice [MAX_IAT_AHEAD].
      *
      * A SET that verifies has been **recorded**: verifying it again is
      * `replayed`. Acknowledge a polled SET once you have processed it.
@@ -321,9 +336,15 @@ class SsfReceiver internal constructor(
         }
         val jti = claims.string("jti")?.takeIf { it.isNotEmpty() }
             ?: throw refuse(SetFailureReason.INVALID_REQUEST, "no jti")
-        val iat = (claims["iat"] as? JsonPrimitive)?.takeIf { !it.isString }
-            ?.let { it.longOrNull ?: it.doubleOrNull?.toLong() }
+        val issuedAt = (claims["iat"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
             ?: throw refuse(SetFailureReason.INVALID_REQUEST, "no numeric iat")
+        // The age is bounded: the jti below is forgotten one day, and a SET has no exp. Written as
+        // "accept only if inside", so that NaN and infinity are refused too.
+        val now = clock.instant().epochSecond
+        if (!(issuedAt >= now - replayWindow.seconds && issuedAt <= now + MAX_IAT_AHEAD.seconds)) {
+            throw refuse(SetFailureReason.INVALID_REQUEST, "iat is older than the replay window or ahead of the clock")
+        }
+        val iat = issuedAt.toLong()
         val subId = claims["sub_id"] as? JsonObject
             ?: throw refuse(SetFailureReason.INVALID_REQUEST, "no sub_id object")
         val events = (claims["events"] as? JsonObject)?.takeIf { it.size == 1 }
@@ -335,7 +356,8 @@ class SsfReceiver internal constructor(
         // 9.
         stage.cause = TelemetryEvent.UnjudgedCause.REPLAY_STORE
         val isNew = try {
-            replayStore.checkAndRecord(jti, replayWindow)
+            // Remembered for longer than iat alone accepts it, with no boundary second left open.
+            replayStore.checkAndRecord(jti, replayWindow + MAX_IAT_AHEAD.multipliedBy(2))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -541,6 +563,12 @@ class SsfReceiver internal constructor(
          * transmitter can still re-send.
          */
         val MIN_REPLAY_WINDOW: Duration = Duration.ofDays(7)
+
+        /** How far ahead of the receiver's clock a SET's `iat` may be (§32.7 step 8). */
+        val MAX_IAT_AHEAD: Duration = Duration.ofSeconds(300)
+
+        /** A longer window is cut to this, so that the arithmetic on it cannot overflow. */
+        private val LONGEST_REPLAY_WINDOW: Duration = Duration.ofDays(36_500)
 
         /**
          * How long a fetched JWKS is used before it is fetched again: 300 s, the

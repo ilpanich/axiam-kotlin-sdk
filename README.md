@@ -2709,6 +2709,12 @@ while (true) {
   verdict on the SET.
 - A verified SET is **recorded** in the replay store (in memory by default; pluggable; the window is
   seven days and cannot be shorter): one you neither acknowledge nor refuse comes back as `replayed`.
+- A SET has no `exp`, so its age is bounded: `iat` older than the replay window, or more than 300 s
+  ahead, is `invalid_request`. **The receiver's clock must be synchronized**: one that is more than
+  300 s slow refuses every new event, and the transmitter then drops it. The store is asked to keep
+  a `jti` for the window plus 600 s. The default `MemoryReplayStore` forgets everything on a restart
+  and is not shared between instances, so use a persistent, shared `ReplayStore` in production.
+  `SsfReceiver(client, config, clock)` takes a `java.time.Clock` for tests.
 - `poll` sends only the members you set and acknowledges nothing itself; it is retried per §16 on a
   transport failure or `5xx`, never on another `4xx`.
 - `poll` never records a `jti` it does not return (§34.2 P1). A JWKS or discovery fetch that fails,

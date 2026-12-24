@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still accepted and ignored. **Upgrade note:** AXIAM's current user event bodies carry no `event`
   field, so a receiver that routes on `eventType` gets `null` and must decide what to do with the
   header value itself, knowing it is unauthenticated.
+- The SSF receiver refuses a SET older than the replay window or dated more than 300 s ahead
+  (`invalid_request`), so that a captured SET cannot be accepted again once its `jti` is forgotten
+  (H-116). **Upgrade note:** keep the receiver's clock synchronized. A `ReplayStore` is now asked to
+  remember a `jti` for the replay window plus 600 s, not for the window; size its expiry from the
+  value it is given. New: `SsfReceiver.MAX_IAT_AHEAD` and a constructor taking a `java.time.Clock`.
 - A JWKS key whose `alg` member is present and is not `EdDSA` (`""` and `null` included), or whose
   curve is not Ed25519, verifies nothing: access token, ID token, logout token and SET alike
   (CA-07). An entry of a type the SDK does not know no longer makes the SSF receiver's JWKS
