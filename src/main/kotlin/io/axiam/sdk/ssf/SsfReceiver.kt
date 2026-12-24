@@ -12,6 +12,7 @@ import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.NotFoundError
 import io.axiam.sdk.errors.ValidationError
+import io.axiam.sdk.internal.Jwks
 import io.axiam.sdk.internal.Retry
 import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.Sessionless
@@ -441,7 +442,7 @@ class SsfReceiver internal constructor(
             }
             val text = response.body?.string().orEmpty()
             return try {
-                JWKSet.parse(text)
+                Jwks.usableKeys(requireNotNull(Jwks.entries(text)) { "no keys array" })
             } catch (e: Exception) {
                 throw NetworkError("ssf.jwks: the JWKS document does not parse", e)
             }

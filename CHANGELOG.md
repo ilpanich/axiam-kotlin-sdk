@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still accepted and ignored. **Upgrade note:** AXIAM's current user event bodies carry no `event`
   field, so a receiver that routes on `eventType` gets `null` and must decide what to do with the
   header value itself, knowing it is unauthenticated.
+- A JWKS key whose `alg` member is present and is not `EdDSA` (`""` and `null` included), or whose
+  curve is not Ed25519, verifies nothing: access token, ID token, logout token and SET alike
+  (CA-07). An entry of a type the SDK does not know no longer makes the SSF receiver's JWKS
+  unreadable. AXIAM's own JWKS is unaffected.
 - An empty HMAC key is refused (H-046). `ReactorServeOptions`, `ReactorProtocol.verifyEvent`,
   `signedReply` and `deriveTenantKey` throw `ValidationError`; `AxiamWebhooks.verify` returns
   `Failure(SignatureMismatch)`. Before, an empty webhook secret or signing key escaped as the JDK's

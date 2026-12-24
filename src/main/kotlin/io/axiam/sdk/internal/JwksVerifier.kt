@@ -387,7 +387,7 @@ class JwksVerifier private constructor(
             .keyID(header.keyID)
             .keyUses(KeyUse.SIGNATURE, null)
             .algorithms(JWSAlgorithm.EdDSA, null)
-            .curves(Curve.Ed25519, Curve.Ed448)
+            .curves(Curve.Ed25519)
             .build()
         val selector = JWKSelector(matcher)
 
@@ -567,7 +567,8 @@ class JwksVerifier private constructor(
                         }
                         out.toString(Charsets.UTF_8)
                     }
-                    val keys = parseEntries(body)
+                    // An entry counts toward "holding at least one key" even when it is not usable.
+                    val keys = Jwks.entries(body)?.takeIf { it.isNotEmpty() }?.let(Jwks::usableKeys)
                     if (keys == null) {
                         Refresh.Failed
                     } else {
@@ -581,30 +582,6 @@ class JwksVerifier private constructor(
         } finally {
             conn?.disconnect()
         }
-    }
-
-    /**
-     * Parses a JWKS body entry by entry. An entry that is a JSON object with a string `kty` counts toward
-     * "holding at least one key" even if this library cannot build a usable JWK from it (it is skipped);
-     * `null` when the body is not a JWKS document or no entry is such an object.
-     */
-    private fun parseEntries(body: String): JWKSet? {
-        val json = com.nimbusds.jose.util.JSONObjectUtils.parse(body)
-        val entries = json["keys"] as? List<*> ?: return null
-        var wellFormed = 0
-        val usable = ArrayList<JWK>()
-        for (e in entries) {
-            val m = e as? Map<*, *> ?: continue
-            if (m["kty"] !is String) continue
-            wellFormed++
-            try {
-                @Suppress("UNCHECKED_CAST")
-                usable.add(JWK.parse(m as Map<String, Any>))
-            } catch (_: Exception) {
-                // unusable here, skipped
-            }
-        }
-        return if (wellFormed == 0) null else JWKSet(usable)
     }
 
     /** An `ETag` worth storing and echoing: printable ASCII only, at most 256 bytes; otherwise none. */
