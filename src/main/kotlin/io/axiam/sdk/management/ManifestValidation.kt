@@ -40,6 +40,11 @@ internal object ManifestValidation {
         duplicates(manifest.groups.map { it.key }, "group", problems)
         duplicates(manifest.users.map { it.key }, "user", problems)
         duplicates(manifest.serviceAccounts.map { it.key }, "service_account", problems)
+        // §27.6.1 item 4: the natural name is what the plan matches on, so two specs may not share one.
+        uniqueNames("role", manifest.roles.map { it.key to it.name }, problems)
+        uniqueNames("group", manifest.groups.map { it.key to it.name }, problems)
+        uniqueNames("user", manifest.users.map { it.key to it.username }, problems)
+        uniqueNames("service_account", manifest.serviceAccounts.map { it.key to it.name }, problems)
 
         for (resource in manifest.resources) {
             val parent = resource.parent
@@ -183,6 +188,14 @@ internal object ManifestValidation {
         network.profiles.groupingBy { it.segment }.eachCount().filterValues { it > 1 }.keys.sorted().forEach {
             problems += "network segment '$it' has more than one profile; a profile is keyed by its " +
                 "segment, so a segment has at most one"
+        }
+    }
+
+    private fun uniqueNames(what: String, keyed: List<Pair<String, String>>, problems: MutableList<String>) {
+        val seen = mutableMapOf<String, String>()
+        for ((key, name) in keyed) {
+            val first = seen.putIfAbsent(name, key)
+            if (first != null) problems += "$what '$name' is declared by keys '$first' and '$key'"
         }
     }
 
