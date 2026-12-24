@@ -370,6 +370,12 @@ class JwksVerifier private constructor(
             throw idTokenError("invalid_signature", "invalid token signature")
         }
         assertTimeClaimsInRange(jwt)
+        // §12.4 rule 8 and §12.7.3 rule 5: a sub, where present, is a non-empty string. Read from
+        // the raw payload: the claims model turns a number into text.
+        val raw = jwt.payload.toJSONObject()
+        if (raw != null && "sub" in raw && (raw["sub"] as? String).isNullOrEmpty()) {
+            throw idTokenError("invalid_signature", "sub is not a non-empty string")
+        }
         return try {
             jwt.roundedClaims()
         } catch (e: Exception) {

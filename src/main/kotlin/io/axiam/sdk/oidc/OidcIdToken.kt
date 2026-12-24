@@ -158,9 +158,13 @@ internal object OidcIdToken {
             }
         }
 
+        // Rule 8 — a token that names nobody identifies nobody.
+        val sub = claims.subject?.takeIf { it.isNotEmpty() }
+            ?: throw idTokenAuthError("invalid_signature", "sub claim is missing or empty")
+
         return IdTokenClaims(
             iss = iss,
-            sub = claims.subject ?: "",
+            sub = sub,
             aud = audiences,
             exp = exp.time / 1000,
             iat = iat.time / 1000,

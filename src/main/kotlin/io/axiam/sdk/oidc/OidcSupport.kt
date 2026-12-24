@@ -2040,7 +2040,12 @@ internal class OidcSupport(
             )
         }
 
-        val sid = claims.getClaim("sid") as? String
+        // §12.7.3 rule 5: a sid, where present, is a non-empty string too (the verifier has
+        // checked sub). One good claim does not excuse the other.
+        val sid = (claims.getClaim("sid") as? String)?.takeIf { it.isNotEmpty() }
+        if (sid == null && "sid" in claims.claims) {
+            throw AuthError("logout token sid is not a non-empty string")
+        }
         val sub = claims.subject
         if (sid == null && sub == null) {
             throw AuthError("logout token names neither sid nor sub, so it identifies no session")

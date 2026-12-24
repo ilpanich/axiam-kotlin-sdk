@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- An ID token without a non-empty string `sub` is refused (it used to yield an empty `sub`). In a
+  logout token a `sub` or `sid` that is present must be a non-empty string.
 - Every judged `exp`, `nbf` and `iat` (access, ID, logout, SET, DPoP, permission entry) must be a
   number in 0..253402300799; a string, `null` or a negative value is refused. A fraction is accepted
   (`exp` rounds down, `nbf` and `iat` up), in permission entries too.
