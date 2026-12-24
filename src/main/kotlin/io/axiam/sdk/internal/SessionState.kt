@@ -227,6 +227,10 @@ class SessionState(
                     "a sign-in started after this one has already signed in; nothing was signed in by this one",
                 )
             }
+            // rule l: an answer that carries no session replaces none
+            if (adoptedDeviceToken == null && !signIn.hasLiveAccessCookie()) {
+                throw AuthError("the sign-in was answered without an access token; nothing was signed in")
+            }
             lastAdopted = signIn.order
             principalTenant.set(null)
             generation++

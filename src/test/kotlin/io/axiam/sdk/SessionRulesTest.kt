@@ -13,6 +13,9 @@ import io.axiam.sdk.oidc.CibaInitiateResponse
 import io.axiam.sdk.oidc.CibaPollParams
 import io.axiam.sdk.oidc.DeviceLoginParams
 import io.axiam.sdk.oidc.DevicePollParams
+import io.axiam.sdk.oidc.SsoCompleteParams
+import io.axiam.sdk.oidc.SsoCompleteOauth2Params
+import io.axiam.sdk.oidc.SsoCompleteHandoffParams
 import io.axiam.sdk.oidc.OidcExchangeParams
 import io.axiam.sdk.oidc.OidcRefreshParams
 import io.axiam.sdk.oidc.OidcTestKit
@@ -435,6 +438,40 @@ class SessionRulesTest {
         assertTrue(server.last(LOGOUT).getHeader("Authorization")!!.startsWith("Bearer "))
         assertEquals(0, server.count(REFRESH))
         assertTrue(failure { client.management().users().listAll() } is AuthError)
+    }
+
+    // ---- a 200 without a session (contract 9, rule l) ----
+
+    @Test
+    fun aSignInAnsweredWithoutALiveAccessCookieFailsAndLeavesTheSession() {
+        val body = "{\"session_id\":\"55555555-5555-5555-5555-555555555555\",\"expires_in\":900," +
+            "\"user_id\":\"$ORG\",\"redirect_uri\":\"https://app.example/cb\"," +
+            "\"access_token\":\"t\",\"refresh_token\":\"r\"}"
+        val signIns = listOf<Pair<String, suspend () -> Any>>(
+            "/api/v1/auth/federation/oidc/callback" to { client.ssoComplete(SsoCompleteParams("s", "c")) },
+            "/api/v1/auth/federation/oauth2/callback" to
+                { client.ssoCompleteOauth2(SsoCompleteOauth2Params("s", "c")) },
+            "/api/v1/auth/federation/handoff" to { client.ssoCompleteHandoff(SsoCompleteHandoffParams("c")) },
+            "/api/v1/auth/webauthn/authenticate/finish" to
+                { client.webauthnAuthenticateFinish(Sensitive.of("t"), "{}") },
+            "/api/v1/auth/webauthn/authenticate/discoverable/finish" to
+                { client.webauthnDiscoverableFinish(Sensitive.of("t"), "{}") },
+        )
+        run { client.login("a@example.com", "pw") }
+        val accepted = mutableListOf<String>()
+        for ((path, signIn) in signIns) {
+            for (answer in listOf(
+                MockResponse().setBody(body),
+                MockResponse().setBody(body).addHeader("Set-Cookie", "axiam_access=; Max-Age=0; Path=/"),
+            )) {
+                server.answerOnce(path, answer)
+                val failed = failure { signIn() }
+                if (failed !is AuthError) accepted += "$path $failed"
+                run { client.management().users().listAll() }
+                assertEquals("a", subjectSent(), path)
+            }
+        }
+        assertEquals(emptyList<String>(), accepted)
     }
 
     // ---- the code exchange's ID token ----

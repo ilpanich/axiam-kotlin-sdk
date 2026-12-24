@@ -28,6 +28,11 @@ internal class SignIn(val endings: Long, val order: Long) {
     var csrfToken: String? = null
         private set
 
+    /** Whether the answer set an `axiam_access` cookie that has a value and has not expired. */
+    fun hasLiveAccessCookie(): Boolean = cookies.any {
+        it.name == SessionState.ACCESS_COOKIE && it.value.isNotEmpty() && it.expiresAt > System.currentTimeMillis()
+    }
+
     fun hold(response: Response) {
         val from = response.request.url
         url = from

@@ -171,11 +171,11 @@ class OidcSsoTest {
                 .addHeader("Set-Cookie", "axiam_fed_bind=$binding; Path=/; HttpOnly; SameSite=Strict")
                 .setBody("""{"authorize_url": "https://idp.example.com/auth", "state": "s-1", "expires_in_secs": 600}""")
         }
-        dispatcher.onJson(
-            "/api/v1/auth/federation/oidc/callback",
-            200,
-            """{"user_id": "u-1", "session_id": "sess-1", "expires_in": 900, "redirect_uri": "https://app.example.com/home"}""",
-        )
+        dispatcher.on("/api/v1/auth/federation/oidc/callback") {
+            okhttp3.mockwebserver.MockResponse().addHeader("Set-Cookie", "axiam_access=a; Path=/; HttpOnly").setBody(
+                """{"user_id": "u-1", "session_id": "sess-1", "expires_in": 900, "redirect_uri": "https://app.example.com/home"}""",
+            )
+        }
 
         client.ssoStart(SsoStartParams(federationConfigId = "fed-1", redirectUri = "https://app.example.com/sso-cb"))
         client.ssoComplete(SsoCompleteParams(state = "s-1", code = "the-code"))

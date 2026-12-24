@@ -460,7 +460,7 @@ class OidcLoginProvidersTest {
 
     @Test
     fun `ssoCompleteOauth2 posts state and code and maps the success body`(): Unit = runBlocking {
-        dispatcher.onJson(OAUTH2_CALLBACK_PATH, 200, SESSION_BODY)
+        dispatcher.on(OAUTH2_CALLBACK_PATH) { okhttp3.mockwebserver.MockResponse().addHeader("Set-Cookie", "axiam_access=a; Path=/; HttpOnly").setBody(SESSION_BODY) }
 
         val result = client().ssoCompleteOauth2(SsoCompleteOauth2Params(state = "abc", code = "provider-code"))
 
@@ -475,7 +475,7 @@ class OidcLoginProvidersTest {
 
     @Test
     fun `ssoCompleteHandoff posts just the code`(): Unit = runBlocking {
-        dispatcher.onJson(HANDOFF_PATH, 200, SESSION_BODY)
+        dispatcher.on(HANDOFF_PATH) { okhttp3.mockwebserver.MockResponse().addHeader("Set-Cookie", "axiam_access=a; Path=/; HttpOnly").setBody(SESSION_BODY) }
 
         val result = client().ssoCompleteHandoff(SsoCompleteHandoffParams(code = "handoff-code"))
         assertEquals("12121212-3434-5656-7878-909090909090", result.sessionId)

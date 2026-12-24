@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- A sign-in that sets no access cookie now throws `AuthError`; before, it returned success and left
+  the client without a session. Check that no proxy strips `Set-Cookie`.
 - A sign-in that completes after a later-started one has signed in now throws `AuthError`.
 - `deviceLogin`, `devicePoll`, `cibaAwait` and `cibaPoll` are abandoned with `AuthError` when the
   client signs in or out while they run, also when started without a session. A device grant used
@@ -35,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A sign-in answered `200` without a live `axiam_access` cookie (SSO and WebAuthn completions
+  included) fails with `AuthError` and leaves the previous session as it was.
 - `mfaEnroll`, `webauthnRegisterStart`, `opaqueEnrollment`, `resendVerification`,
   `resendOwnVerification`, `requestPasswordReset` and `listMyProviderLinks` are refreshed and replayed
   once after a `401`, like every other call (contract 9 rule 1). A request carrying
