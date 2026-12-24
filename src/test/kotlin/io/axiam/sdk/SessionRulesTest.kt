@@ -1,5 +1,7 @@
 package io.axiam.sdk
 
+import io.axiam.sdk.account.PasswordResetConfirmation
+import io.axiam.sdk.account.PasswordResetRequest
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.ValidationError
@@ -31,6 +33,7 @@ import org.junit.jupiter.api.Timeout
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -136,6 +139,8 @@ class SessionRulesTest {
                 }
             }
         }
+
+        fun forgetQueued() = next.clear()
 
         fun count(path: String) = requests.count { it.requestUrl!!.encodedPath == path }
 
@@ -255,6 +260,76 @@ class SessionRulesTest {
         assertEquals(null, failureOf(older))
         run { client.management().users().listAll() }
         assertEquals("a", subjectSent())
+    }
+
+    // ---- rule a with a two-step sign-in ----
+
+    @Test
+    fun aSecondStepThatCompletesAfterALaterSignInWasAdoptedIsNotAdopted() {
+        val steps = listOf<Pair<String, suspend () -> Any>>(
+            "/api/v1/auth/mfa/verify" to { client.verifyMfa(Sensitive.of("m"), "000000") },
+            "/api/v1/auth/webauthn/authenticate/finish" to
+                { client.webauthnAuthenticateFinish(Sensitive.of("t"), "{}") },
+        )
+        for ((path, step) in steps) {
+            val gate = server.hold(path)
+            gate.answer = session("a", token("a"))
+            val older = bg { step() }
+            gate.await()
+            run { client.login("b@example.com", "pw") }
+            gate.released.countDown()
+
+            assertTrue(failureOf(older) is AuthError, "$path ${failureOf(older)}")
+            run { client.management().users().listAll() }
+            assertEquals("b", subjectSent(), path)
+        }
+    }
+
+    // ---- what a 401 replays (contract 9 rule 1) ----
+
+    @Test
+    fun a401IsReplayedOnceUnlessTheRequestCarriedAPasswordOrAOneTimeProof() {
+        val secret = Sensitive.of("s")
+        val id = UUID.fromString(ORG)
+        val cb = "https://app.example/cb"
+        val links = "/api/v1/users/me/federation-links"
+        val calls = listOf<Triple<String, Boolean, suspend () -> Any?>>(
+            Triple("/api/v1/auth/mfa/enroll", true, { client.mfaEnroll() }),
+            Triple("/api/v1/auth/webauthn/register/start", true, { client.webauthnRegisterStart() }),
+            Triple("/api/v1/auth/opaque/register/start", true, { client.opaqueEnrollmentForSelf("pw".toCharArray()) }),
+            Triple("/api/v1/users/me/resend-verification", true, { client.resendOwnVerification() }),
+            Triple("/api/v1/auth/resend-verification", true, { client.resendVerification("a@example.com", id) }),
+            Triple("/api/v1/auth/reset", true, { client.requestPasswordReset(PasswordResetRequest("a@example.com")) }),
+            Triple(links, true, { client.listMyProviderLinks() }),
+            Triple("$links/start", false, { client.startProviderLink(id, cb, secret, null) }),
+            Triple("$links/complete", false, { client.completeProviderLink("state", secret) }),
+            Triple("$links/native", false, { client.linkProviderIdToken("google", secret, secret, secret) }),
+            Triple("$links/$ORG", false, { client.unlinkProvider(id, secret) }),
+            Triple("/api/v1/auth/mfa/confirm", false, { client.mfaConfirm("000000") }),
+            Triple("/api/v1/auth/mfa/setup/enroll", false, { client.mfaSetupEnroll(secret) }),
+            Triple("/api/v1/auth/webauthn/register/finish", false, { client.webauthnRegisterFinish(secret, "key", "{}") }),
+            Triple("/api/v1/auth/webauthn/authenticate/start", false, { client.webauthnAuthenticateStart(secret) }),
+            Triple("/api/v1/auth/verify-email", false, { client.verifyEmail(secret, id) }),
+            Triple("/api/v1/auth/reset/context", false, { client.passwordResetContext(secret) }),
+            Triple(
+                "/api/v1/auth/reset/confirm",
+                false,
+                { client.confirmPasswordReset(PasswordResetConfirmation(secret, secret, id)) },
+            ),
+        )
+        val expected = mutableListOf<String>()
+        val received = mutableListOf<String>()
+        for ((path, replayed, call) in calls) {
+            run { client.login("a@example.com", "pw") }
+            server.requests.clear()
+            server.answerOnce(path, MockResponse().setResponseCode(401))
+            server.answerOnce(REFRESH, session("a", token("a", 1200)))
+            failure { call() } // the answers after the 401 are not the point here
+            expected += path + if (replayed) " sent 2 refreshed 1" else " sent 1 refreshed 0"
+            received += "$path sent ${server.count(path)} refreshed ${server.count(REFRESH)}"
+            server.forgetQueued()
+        }
+        assertEquals(expected.joinToString("\n"), received.joinToString("\n"))
     }
 
     // ---- a poll belongs to the session it was started in ----

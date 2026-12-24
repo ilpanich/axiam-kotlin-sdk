@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `mfaEnroll`, `webauthnRegisterStart`, `opaqueEnrollment`, `resendVerification`,
+  `resendOwnVerification`, `requestPasswordReset` and `listMyProviderLinks` are refreshed and replayed
+  once after a `401`, like every other call (contract 9 rule 1). A request carrying
+  `current_password` or a one-time token, code or proof is never replayed.
 - A `401` that arrives for a token already replaced by a refresh is replayed with the current
   token; no second refresh is made (contract 9 rule 6(d)).
 - Sign-ins are ordered by when they started: an older one that finishes late no longer replaces a

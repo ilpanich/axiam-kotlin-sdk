@@ -8,6 +8,7 @@ import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.NotFoundError
 import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.SessionState
+import io.axiam.sdk.internal.SessionTag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -35,22 +36,26 @@ import java.util.UUID
  * browser-binding cookie `start` sets is presented on `complete` without anything in this
  * class touching it (§38.1 rule 10).
  *
- * **No retry and no refresh, on any status** (§38.1 rule 12). Three of the five carry the
- * caller's current password, whose wrong value counts toward the tenant's lockout, and the
- * two others are a state completion (single-use) and a read; none of them gains anything
- * from a second attempt, so every one is exactly one request.
+ * **No §16 retry** (§38.1 rule 12). Three of the five carry the caller's current password,
+ * whose wrong value counts toward the tenant's lockout, and one is a single-use state
+ * completion: each of those is exactly one request. The read is refreshed and replayed once on
+ * a `401` (§9 rule 1).
  */
 internal class ProviderLinkSupport(
     private val http: OkHttpClient,
     private val baseUrl: String,
     private val session: SessionState,
     private val actingTenant: UUID?,
+    /** The client's refresh-and-replay-once on a `401`, for the one operation that may be. */
+    private val replayedOn401: suspend (suspend (SessionTag) -> Response) -> Response = { attempt ->
+        attempt(SessionTag(session.sessionGeneration(), true))
+    },
 ) {
 
     suspend fun list(): MyProviderLinks {
         val op = "listMyProviderLinks"
         requireConsoleSession(op)
-        send(op, "GET", LINKS_PATH, null).use { response ->
+        replayedOn401 { send(op, "GET", LINKS_PATH, null, it) }.use { response ->
             if (response.code != 200) throw errorFor(op, response)
             val wire = readObject(op, response)
             return MyProviderLinks(
@@ -150,9 +155,16 @@ internal class ProviderLinkSupport(
         }
     }
 
-    private suspend fun send(operation: String, method: String, path: String, body: JsonObject?): Response =
+    private suspend fun send(
+        operation: String,
+        method: String,
+        path: String,
+        body: JsonObject?,
+        sent: SessionTag? = null,
+    ): Response =
         withContext(Dispatchers.IO) {
             val builder = Request.Builder().url(baseUrl + path)
+            sent?.let { builder.tag(SessionTag::class.java, it) }
             actingTenant?.let { builder.header(io.axiam.sdk.AxiamClient.ACTING_TENANT_HEADER, it.toString()) }
             val payload = body?.toString()?.toRequestBody(JSON_MEDIA)
             // §34.2 P11: a write is sent once, a bodiless DELETE included (as an empty body).

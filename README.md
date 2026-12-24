@@ -62,7 +62,8 @@ client's token, which the server refuses `403` here, and the SDK does not try an
 in with `login()` first, then link — natively with the provider SDK's ID token, or in a browser — or send them to
 the AXIAM console. Start and complete one browser link on the same `AxiamClient` (its cookie jar carries the
 `__Host-axiam_fed_bind` binding); the SDK never opens `authorizeUrl` or follows a redirect, and passes
-`redirectUri` verbatim. No link operation is retried or refreshed on any status; `alreadyLinked = true` is a success,
+`redirectUri` verbatim. No link operation that changes something is retried or refreshed on any status (`listMyProviderLinks`, a read,
+is refreshed and replayed once after a `401`); `alreadyLinked = true` is a success,
 and `link.externalAccount` is always returned for the app to show.
 
 | SDK | Row 1 (browser link) | Row 3 (native link) | Row 2 (`users.invite_provider_link`) |

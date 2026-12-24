@@ -14,6 +14,7 @@ import io.axiam.sdk.internal.SessionTag
 import io.axiam.sdk.internal.Detached
 import io.axiam.sdk.internal.Departure
 import io.axiam.sdk.errors.AuthError
+import io.axiam.sdk.errors.AxiamException
 import io.axiam.sdk.errors.AuthzError
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
@@ -165,7 +166,7 @@ class AxiamClient private constructor(
 
     /** §38: per handle, because the acting tenant is ([actingTenant]); stateless otherwise. */
     private val providerLinks: ProviderLinkSupport by lazy {
-        ProviderLinkSupport(httpClient, baseUrl, session, actingTenant)
+        ProviderLinkSupport(httpClient, baseUrl, session, actingTenant, ::replayedOn401)
     }
     private val presentsClientCertificate: Boolean get() = core.presentsClientCertificate
 
@@ -1409,6 +1410,7 @@ class AxiamClient private constructor(
                 OPAQUE_REGISTER_START_PATH,
                 opaqueWorkspaceBody(principalTenant) { put("registration_request", exchange.request) },
                 "register/start",
+                replayable = true,
             )
             val record = withContext(Dispatchers.Default) {
                 exchange.finish(
@@ -1459,8 +1461,13 @@ class AxiamClient private constructor(
      * caller can fall back on, never an [AuthError] that would be shown as
      * "invalid password".
      */
-    private suspend fun opaqueStart(path: String, body: JsonObject, what: String): JsonObject {
-        postJson(path, body).use { response ->
+    private suspend fun opaqueStart(
+        path: String,
+        body: JsonObject,
+        what: String,
+        replayable: Boolean = false,
+    ): JsonObject {
+        (if (replayable) postReplayable(path, body) else postJson(path, body)).use { response ->
             if (response.code == 404) {
                 throw NetworkError(
                     "OPAQUE: this tenant does not offer OPAQUE " +
@@ -2324,7 +2331,7 @@ class AxiamClient private constructor(
     suspend fun webauthnRegisterStart(): WebauthnChallenge {
         ensureOpen()
         requireWebauthnSession("webauthnRegisterStart")
-        return webauthnStart(WEBAUTHN_REGISTER_START_PATH, JsonObject(emptyMap()))
+        return webauthnStart(WEBAUTHN_REGISTER_START_PATH, JsonObject(emptyMap()), replayable = true)
     }
 
     /**
@@ -2514,8 +2521,8 @@ class AxiamClient private constructor(
         webauthnFinish(WEBAUTHN_DISCOVERABLE_FINISH_PATH, stateToken, response, "webauthnDiscoverableFinish")
 
     /** Run either `*_start` call and return the options untouched. */
-    private suspend fun webauthnStart(path: String, body: JsonObject): WebauthnChallenge {
-        postJson(path, body).use { http ->
+    private suspend fun webauthnStart(path: String, body: JsonObject, replayable: Boolean = false): WebauthnChallenge {
+        (if (replayable) postReplayable(path, body) else postJson(path, body)).use { http ->
             if (http.code != 200) {
                 throw ErrorMapper.fromHttpStatus(http.code, "webauthn start failed", http)
             }
@@ -2711,7 +2718,7 @@ class AxiamClient private constructor(
      */
     suspend fun mfaEnroll(): MfaEnrollment {
         ensureOpen()
-        postJson(MFA_ENROLL_PATH, JsonObject(emptyMap())).use { http ->
+        postReplayable(MFA_ENROLL_PATH, JsonObject(emptyMap())).use { http ->
             return readMfaEnrollment(http, "mfaEnroll")
         }
     }
@@ -2825,7 +2832,7 @@ class AxiamClient private constructor(
             put("email", email)
             put("tenant_id", tenantId.toString())
         }
-        postExpectingNoContent(RESEND_VERIFICATION_PATH, body, "resendVerification")
+        postExpectingNoContent(RESEND_VERIFICATION_PATH, body, "resendVerification", replayable = true)
     }
 
     /**
@@ -2861,6 +2868,7 @@ class AxiamClient private constructor(
             RESEND_OWN_VERIFICATION_PATH,
             buildJsonObject { },
             "resendOwnVerification",
+            replayable = true,
         )
     }
 
@@ -2884,7 +2892,7 @@ class AxiamClient private constructor(
                 put("tenant_slug", request.tenantSlug ?: tenantId)
             }
         }
-        postExpectingNoContent(RESET_PATH, body, "requestPasswordReset")
+        postExpectingNoContent(RESET_PATH, body, "requestPasswordReset", replayable = true)
     }
 
     /**
@@ -2954,8 +2962,13 @@ class AxiamClient private constructor(
         )
     }
 
-    private suspend fun postExpectingNoContent(path: String, body: JsonObject, operation: String) {
-        postJson(path, body).use { http ->
+    private suspend fun postExpectingNoContent(
+        path: String,
+        body: JsonObject,
+        operation: String,
+        replayable: Boolean = false,
+    ) {
+        (if (replayable) postReplayable(path, body) else postJson(path, body)).use { http ->
             if (http.code != 200 && http.code != 202 && http.code != 204) {
                 throw ErrorMapper.fromHttpStatus(http.code, "$operation failed", http)
             }
@@ -3175,6 +3188,37 @@ class AxiamClient private constructor(
         }
         return first
     }
+
+    /**
+     * §9 rule 1 for the account operations: a `401` is refreshed once and [attempt] made once
+     * more, for the session of the first send. Only requests that carry neither a password
+     * (`current_password`) nor a one-time token, code or proof go through here: those are never
+     * sent twice. As with a management call, the `401` itself reaches the caller when the refresh
+     * fails.
+     */
+    private suspend fun replayedOn401(attempt: suspend (SessionTag) -> Response): Response {
+        val sentUnder = session.sessionGeneration()
+        val first = attempt(SessionTag(sentUnder, true))
+        if (first.code != 401 || session.deviceToken() != null) return first
+        val observed = session.refreshableAccessToken() ?: return first
+        if (session.sessionGeneration() != sentUnder) return first
+        try {
+            // §9 rule 6(d): a token changed since the send is not refreshed again.
+            if (!session.rotatedSince(first.request)) {
+                refreshGuard.refreshIfNeeded(observed, sentUnder) { session.doHttpRefresh(actingTenant, sentUnder) }
+            }
+        } catch (_: AxiamException) {
+            return first
+        }
+        first.close()
+        if (session.sessionGeneration() != sentUnder) {
+            throw AuthError("the session changed while the call was in flight; it is not repeated")
+        }
+        return attempt(SessionTag(sentUnder, true))
+    }
+
+    private suspend fun postReplayable(path: String, body: JsonObject): Response =
+        replayedOn401 { postJson(path, body, it) }
 
     /**
      * Every REST request this client sends carries `X-Axiam-Tenant` when this
