@@ -27,6 +27,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
+import java.util.UUID
 
 /**
  * "Login with AXIAM" Ktor glue (CONTRACT.md §12) — installs the login-redirect
@@ -101,6 +102,10 @@ import java.util.Locale
  *   points, and only for a value the default rule refuses; a predicate that
  *   throws accepts nothing. There is no default predicate: absolute URLs are
  *   never followed unless the integrator says so
+ * @param tenantId the tenant UUID the code exchange carries (§12.8 rule 5), or `null` for the
+ *   client's configured tenant when that is a UUID, else the one an earlier login on the client
+ *   resolved. With a tenant slug and none of these, both routes answer
+ *   `500 configuration_error` and nobody is sent to sign in
  * @param onSuccessWithCall like [onSuccess] but also receives the Ktor
  *   [ApplicationCall] that completed the sign-in, so the application creates
  *   its session on THAT request without ambient context (§12.8 rule 2). Runs
@@ -126,13 +131,19 @@ fun Route.axiamOidcLogin(
     scope: String? = null,
     successRedirect: String? = null,
     allowReturnTo: ((String) -> Boolean)? = null,
+    tenantId: UUID? = null,
     onSuccessWithCall: (suspend (OidcTokenSet, OidcStateEntry, ApplicationCall) -> Unit)? = null,
     onSuccess: (suspend (OidcTokenSet, OidcStateEntry) -> Unit)? = null,
 ) {
     val cookieName = oidcBindingCookieName(redirectUri)
     get(loginPath) {
         val returnTo = call.request.queryParameters["return_to"]
-        val outcome = beginOidcLogin(client, store, redirectUri, scope, returnTo, allowReturnTo)
+        // §12.8 rule 5: fail before the user is sent to sign in, not after.
+        val outcome = if (exchangeTenant(client, tenantId) == null) {
+            noTenant()
+        } else {
+            beginOidcLogin(client, store, redirectUri, scope, returnTo, allowReturnTo)
+        }
         respondOutcome(call, outcome)
     }
     get(callbackPath) {
@@ -164,12 +175,40 @@ fun Route.axiamOidcLogin(
             // HTTPS one, is treated as no cookie (§12.8 rule 1 (b)).
             bindingCookie = call.request.cookies[cookieName],
             allowReturnTo = allowReturnTo,
+            tenantId = tenantId,
         )
         // A request hook that already responded owns the response.
         if (call.response.isCommitted) return@get
         respondOutcome(call, outcome)
     }
 }
+
+/** The 1.7.1 signature of [axiamOidcLogin], kept in the bytecode so a caller compiled against it still links. */
+@Deprecated("Binary compatibility with 1.7.1 only.", level = DeprecationLevel.HIDDEN)
+fun Route.axiamOidcLogin(
+    client: AxiamClient,
+    redirectUri: String,
+    store: OidcStateStore = MemoryOidcStateStore(),
+    loginPath: String = "/login",
+    callbackPath: String = "/callback",
+    scope: String? = null,
+    successRedirect: String? = null,
+    allowReturnTo: ((String) -> Boolean)? = null,
+    onSuccessWithCall: (suspend (OidcTokenSet, OidcStateEntry, ApplicationCall) -> Unit)? = null,
+    onSuccess: (suspend (OidcTokenSet, OidcStateEntry) -> Unit)? = null,
+) = axiamOidcLogin(
+    client = client,
+    redirectUri = redirectUri,
+    store = store,
+    loginPath = loginPath,
+    callbackPath = callbackPath,
+    scope = scope,
+    successRedirect = successRedirect,
+    allowReturnTo = allowReturnTo,
+    tenantId = null,
+    onSuccessWithCall = onSuccessWithCall,
+    onSuccess = onSuccess,
+)
 
 /**
  * The 1.3.1 signature of [axiamOidcLogin], kept in the bytecode so a caller
@@ -195,6 +234,7 @@ fun Route.axiamOidcLogin(
     scope = scope,
     successRedirect = successRedirect,
     allowReturnTo = null,
+    tenantId = null,
     onSuccessWithCall = null,
     onSuccess = onSuccess,
 )
@@ -281,6 +321,7 @@ internal suspend fun completeOidcLogin(
     idpErrorDescription: String?,
     bindingCookie: String?,
     allowReturnTo: ((String) -> Boolean)? = null,
+    tenantId: UUID? = null,
 ): OidcLoginOutcome {
     if (!idpError.isNullOrEmpty()) {
         val message = if (idpErrorDescription.isNullOrEmpty()) idpError else "$idpError: $idpErrorDescription"
@@ -313,6 +354,8 @@ internal suspend fun completeOidcLogin(
         return unknownLoginState()
     }
 
+    val tenant = exchangeTenant(client, tenantId) ?: return noTenant()
+
     val tokens = try {
         client.oidcExchange(
             OidcExchangeParams(
@@ -320,6 +363,7 @@ internal suspend fun completeOidcLogin(
                 codeVerifier = entry.codeVerifier,
                 redirectUri = entry.redirectUri,
                 nonce = entry.nonce,
+                tenantId = tenant,
             ),
         )
     } catch (_: NetworkError) {
@@ -367,6 +411,26 @@ private suspend fun respondOutcome(call: ApplicationCall, outcome: OidcLoginOutc
         }
     }
 }
+
+private val TENANT_UUID_TEXT =
+    Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+/**
+ * The tenant of the code exchange (§12.8 rule 5): the option, else the client's configured tenant
+ * when it is a UUID, else the one an earlier login resolved; `null` when there is none.
+ */
+private fun exchangeTenant(client: AxiamClient, option: UUID?): String? =
+    option?.toString()
+        ?: client.tenantId().takeIf(TENANT_UUID_TEXT::matches)
+        ?: client.resolvedTenantId()?.toString()
+
+private fun noTenant(): OidcLoginOutcome.Error =
+    OidcLoginOutcome.Error(
+        HttpStatusCode.InternalServerError,
+        "configuration_error",
+        "the login cannot be completed without a tenant UUID: pass tenantId to axiamOidcLogin, " +
+            "or build the client with the tenant UUID",
+    )
 
 private fun unknownLoginState(): OidcLoginOutcome.Error =
     OidcLoginOutcome.Error(

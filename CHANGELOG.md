@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `axiamOidcLogin(tenantId = …)`: the tenant UUID of the code exchange (§12.8 rule 5).
 - One role on several scopes in a manifest (RS-1, §27.6.1): a subject's `roles` may name a role
   once per resource, plus tenant-wide. New `ManagementPlan.Change.REMOVE` and
   `ApplyReport.Status.REMOVED` (**source break** for an exhaustive `when`).
@@ -23,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Ktor `axiamOidcLogin`: a client built from a tenant slug that never signed in failed the code
+  exchange after the user had signed in. Without any tenant UUID the routes now answer
+  `500 configuration_error` before the redirect.
 - A refresh still in flight when the client logs in, logs out or is closed no longer restores the
   earlier session's tokens, cookies or CSRF token; the callers waiting on it get `AuthError`
   (§9 rule 8).

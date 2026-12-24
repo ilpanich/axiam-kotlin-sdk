@@ -1039,6 +1039,11 @@ routing {
 Installs a `GET /login` (redirect to the IdP) and a `GET /callback` (exchanges the code) pair,
 using an in-memory `OidcStateStore` by default.
 
+**The tenant of the code exchange (§12.8 rule 5).** The exchange carries a tenant UUID: the
+`tenantId` argument, else the client's tenant when it was built with a UUID, else the one an earlier
+login on that client resolved. With a tenant slug and none of the others, both routes answer
+`500 configuration_error` and nobody is sent to sign in.
+
 **Browser binding (§12.8, contract 1.68; login CSRF).** The login route sets a random
 `__Host-axiam_oidc_bind` cookie (`HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`) and stores its
 SHA-256 on the entry (`OidcStateEntry.bindingDigest`). The callback consumes the entry first, then
