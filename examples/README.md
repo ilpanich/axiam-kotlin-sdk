@@ -38,6 +38,7 @@ of `.orgSlug(...)` if you have the organization UUID.
 | `AXIAM_ORG_SLUG` | `acme` | Organization slug (§5.1) |
 | `AXIAM_EMAIL` | `user@example.com` | Login username/email |
 | `AXIAM_PASSWORD` | `changeme` | Login password |
+| `AXIAM_RESOURCE_ID` | nil UUID | Resource **UUID** to check (the `id` from `management().resources()`): REST authz and the device example |
 | `AXIAM_ORG_SLUG` | the tenant | Organization slug for the account-lifecycle and management examples |
 | `AXIAM_SERVICE_ACCOUNT_CERT_PATH`, `AXIAM_SERVICE_ACCOUNT_KEY_PATH` | _(required)_ | PEM certificate and key of the service account that asks for the UMA resource server's decisions; its role grants `authz:check_as` |
 | `AXIAM_TOTP_CODE` | `000000` | TOTP code (login-mfa only) |

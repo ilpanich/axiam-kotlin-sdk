@@ -461,14 +461,16 @@ runBlocking {
             }
 
             // Authorization — argument order is always (action, resource[, scope])
-            if (client.can("documents:read", resourceId = "3f2c…")) {
+            // A resource is named by its UUID: the `id` management().resources() returns.
+            val documentId = System.getenv("AXIAM_RESOURCE_ID")
+            if (client.can("documents:read", resourceId = documentId)) {
                 println("allowed")
             }
 
             val results = client.batchCheck(
                 listOf(
-                    io.axiam.sdk.AccessCheck("documents:read", "doc-1"),
-                    io.axiam.sdk.AccessCheck("documents:delete", "doc-1"),
+                    io.axiam.sdk.AccessCheck("documents:read", documentId),
+                    io.axiam.sdk.AccessCheck("documents:delete", documentId),
                 ),
             )
 
