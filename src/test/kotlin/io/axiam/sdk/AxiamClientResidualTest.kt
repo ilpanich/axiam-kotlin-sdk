@@ -68,7 +68,7 @@ class AxiamClientResidualTest {
                 .addHeader("Set-Cookie", "axiam_access=$noJtiToken; Path=/")
                 .setBody("{}"),
         )
-        AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID).build().use { client ->
+        AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience().build().use { client ->
             client.login("a@b.c", "pw")
             server.takeRequest()
             assertThrows(AuthError::class.java) { runBlocking { client.logout() } }

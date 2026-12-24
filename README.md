@@ -681,9 +681,17 @@ session (the full §10.1 set below) and injects an `AxiamUser`. The §11 helpers
 (`requireAuth`, `requireAccess`, `requireRole`, `requireScope`) and the annotation-driven `enforce`
 compose on top of it:
 
+**The client says which audience it serves.** `install(AxiamAuthentication)` throws
+`ValidationError` unless the client was built with `expectedAudience(...)` (or
+`expectedAudiences(...)`), or with `acceptAnyTenantAudience()`, which admits a token issued for any
+service of the tenant; naming both is refused too. People's tokens carry `axiam:user`, machines'
+`axiam:m2m`. A permission token (UMA RPT) is refused unless the client opts in with
+`acceptPermissionTokens()`.
+
 ```kotlin
 import io.axiam.sdk.ktor.*
 
+val axiamClient = AxiamClient.builder(baseUrl, tenantUuid).expectedAudience("axiam:user").build()
 install(AxiamAuthentication) { client = axiamClient }
 
 routing {
@@ -712,13 +720,14 @@ A signature check alone is not a guard.
 | 3 | `nbf` | Honoured when present; a future `nbf` rejects. Absent `nbf` is fine. |
 | 4 | `tenant_id` | **Required** and matched against the configured tenant. |
 | 5 | `iss` | Checked only when `expectedIssuer(...)` was configured on the builder. |
-| 6 | `aud` | Checked only when `expectedAudience(...)` was configured on the builder. |
+| 6 | `aud` | Must contain one of the expected audiences, unless `acceptAnyTenantAudience()` was set. A guard with neither does not start, and `verifySession` throws `ValidationError`. |
 | 7 | clock skew | One named 60s constant, `JwksVerifier.CLOCK_SKEW_SECONDS`, on rules 2 and 3. Not settable. |
 | 9 | `cnf` (sender-constrained tokens, contract 1.51) | Absent `cnf` ⇒ an ordinary bearer token, rules 1–7 alone decide. A **present** `cnf.x5t#S256` (a device-login token, §6.1 rule 9) is now checked against what the caller proves it holds — see below. |
 | 10 | `typ` (contract 1.68) | When the header carries `typ` it must be `at+jwt` (any case, with or without `application/`). `JWT`, `logout+jwt` and the `axiam-…+jwt` purpose types are refused. A header with no `typ` is not refused by this rule. |
 | 11 | `purpose` (contract 1.68) | A payload with a `purpose` member is refused, whatever its value and whatever `typ` says — the MFA-challenge and WebAuthn-state tokens share the access-token key and carry no `aud`. |
 | 12 | `kid` (contract 1.68) | Required. The key is selected by `kid`; there is no "the only key in the set" fallback. An unknown `kid` causes at most one JWKS re-fetch per 60 s window (§12.4 rule 2). |
 | 13 | `sub` | **Required**: a non-empty JSON string. |
+| 14 | `permissions` | A token with the member, whatever its value, is a UMA permission token and is refused. With `acceptPermissionTokens()` it is admitted when the claim is well formed, and `AxiamUser.permissions` lists its unexpired entries (`null` for any other token). |
 
 Every rule fails **closed** — a required claim that is absent, unparseable, or of the wrong JSON
 type rejects the token.
@@ -726,7 +735,7 @@ type rejects the token.
 ```kotlin
 val guardClient = AxiamClient.builder(baseUrl, tenantId = "22222222-…-uuid")
     .expectedIssuer("https://axiam.example.com")   // optional; unset ⇒ `iss` not checked
-    .expectedAudience("axiam:user")                // optional; unset ⇒ `aud` not checked
+    .expectedAudience("axiam:user")                // required by a guard; see rule 6
     .build()
 ```
 
@@ -756,6 +765,14 @@ both: `roles`, `scopes`, and `rolesClaimPresent` to tell an absent claim from an
 `roles` for the client. The SDK never adds it on its own. Without it every `requireRole` is a `403`.
 The claim is a snapshot taken when the token was minted (stale for at most one access-token
 lifetime), and role names are tenant-defined, so `requireAccess` remains the authoritative check.
+
+#### Permission tokens in the §11 helpers (§11.2 rule 12)
+
+Behind the bare guard (or `requireAuth`) a handler reached with an RPT must look at
+`user.permissions`: getting there proves only that the token is genuine. `requireAccess(action,
+resourceId)` passes an RPT only when an unexpired entry names that resource and action, then still
+asks the server, whose answer is final; otherwise it is `403` with no check request.
+`requireRole` and `requireScope` are always `403` for an RPT.
 
 #### Rule 9 — sender-constrained tokens (contract 1.51, breaking fix)
 
@@ -1061,6 +1078,10 @@ grants — deny rules included — govern an RPT-carrying request and an ordinar
 Configure a `UmaChallenger` on the plugin and a `requireAccess` denial carries the ticket with
 it:
 
+A resource server that challenges has to accept what it sends callers to fetch, so its client is
+built with `expectedAudience("axiam:user")` (an RPT's audience) **and**
+`acceptPermissionTokens()`:
+
 ```kotlin
 install(AxiamAuthentication) {
     client = axiam
@@ -1336,7 +1357,8 @@ routing {
 ```
 
 - **`AxiamAuthentication`** validates the §28 configuration once, at install time — refusing if
-  `resourceMetadataUrl` is set without `client.expectedAudience()` — and from then on every 401 it
+  `resourceMetadataUrl` is set without exactly one `client.expectedAudience()`, or together with
+  `acceptAnyTenantAudience()` — and from then on every 401 it
   emits (a missing credential, or a presented-and-rejected one, including a wrong `aud`) carries the
   matching challenge. It also exempts the one `GET`/`HEAD` of the metadata document's own path from
   its credential check, so `serveProtectedResourceMetadata` can answer it unauthenticated regardless

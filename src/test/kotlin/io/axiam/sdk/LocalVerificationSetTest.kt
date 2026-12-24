@@ -106,7 +106,7 @@ class LocalVerificationSetTest {
         AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID)
             .apply {
                 if (expectedIssuer != null) expectedIssuer(expectedIssuer)
-                if (expectedAudience != null) expectedAudience(expectedAudience)
+                if (expectedAudience != null) expectedAudience(expectedAudience) else acceptAnyTenantAudience()
             }
             .build()
 
@@ -254,7 +254,7 @@ class LocalVerificationSetTest {
     // ---- rule 6: aud checked only when configured -----------------------
 
     @Test
-    fun `rule 6 - aud is not checked when no expected audience is configured`() {
+    fun `rule 6 - aud is not checked only under the opt-out`() {
         val token = signEd25519(claims(aud = "some-other-api"))
         client().use { c -> assertEquals("user-1", c.verifySession(token).userId) }
     }

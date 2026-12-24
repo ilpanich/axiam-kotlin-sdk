@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Breaking.** A guard states its audience (H-059). `install(AxiamAuthentication)` and
+  `AxiamClient.verifySession` throw `ValidationError` unless exactly one of an expected audience and
+  `acceptAnyTenantAudience()` is set; before, a guard with neither admitted a token issued for any
+  service of the tenant. **Upgrade:** add `.expectedAudience("axiam:user")` (or `"axiam:m2m"`, or
+  your resource URL) to the client the guard uses; `.acceptAnyTenantAudience()` keeps the old
+  behaviour. New: `expectedAudiences(...)`, `acceptAnyTenantAudience()`.
+- **Breaking.** A UMA permission token (RPT) is refused with `401` by default (§10.1 rule 14).
+  **Upgrade:** a resource server that takes RPTs sets `.acceptPermissionTokens()` beside
+  `.expectedAudience("axiam:user")`. An admitted RPT carries `AxiamUser.permissions`, passes
+  `requireAccess` only within that list and never `requireRole`/`requireScope`. `AxiamUser` gained
+  the `permissions` property, so code calling its `copy(...)` or constructor with default arguments
+  must be recompiled.
 - `AxiamWebhooks.verify` no longer returns `WebhookEvent.eventType` from the unsigned
   `X-Axiam-Event` header, which anyone holding one signed delivery could rewrite (H-080). It is now
   the signed body's top-level `"event"` string, or `null` when the body has none; `eventHeader` is
@@ -38,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DateTimeException`.
 - An `issued_at` too far from now to count in milliseconds is stale in `ReactorProtocol.isFresh`
   instead of an `ArithmeticException`, and a DPoP `leeway` of more than 36500 days is refused.
+- The UMA resource-server example never answered a request (Ktor inside `runBlocking`), named the
+  tenant by slug and had no client able to ask for decisions; it now runs.
 - OPAQUE: a password containing a NUL character is refused with a `NetworkError` before the native
   call, instead of being cut at the NUL by the C ABI (H-054).
 

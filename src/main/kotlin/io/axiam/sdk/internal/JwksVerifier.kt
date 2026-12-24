@@ -17,6 +17,7 @@ import com.nimbusds.jose.util.Base64URL
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import io.axiam.sdk.errors.AuthError
+import io.axiam.sdk.oidc.RptPermission
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -178,6 +179,8 @@ class JwksVerifier private constructor(
      *   would drop an unknown or null member.
      * - rule 13 `sub`: a non-empty JSON string, read from the verified payload
      *   itself for the same reason.
+     * - rule 14 `permissions`: a payload with the member is refused unless
+     *   [acceptPermissionTokens], and then admitted only when it is well formed.
      * - rule 12 `kid`: REQUIRED — enforced by key selection, which has no
      *   "the only key in the set" fallback.
      *
@@ -187,9 +190,9 @@ class JwksVerifier private constructor(
      *
      * @throws AuthError if [token] fails signature verification or rules 10-12.
      */
-    internal fun verifyAccessTokenSignature(token: String): JWTClaimsSet {
+    internal fun verifyAccessTokenSignature(token: String, acceptPermissionTokens: Boolean = false): JWTClaimsSet {
         val jwt = verifiedJwt(token)
-        assertAccessTokenShape(jwt)
+        assertAccessTokenShape(jwt, acceptPermissionTokens)
         return jwt.claims()
     }
 
@@ -200,7 +203,7 @@ class JwksVerifier private constructor(
             throw AuthError("malformed claims: ${e.message}")
         }
 
-    private fun assertAccessTokenShape(jwt: SignedJWT) {
+    private fun assertAccessTokenShape(jwt: SignedJWT, acceptPermissionTokens: Boolean) {
         // Rule 10.
         val typ = jwt.header.type?.type
         if (typ != null) {
@@ -222,7 +225,30 @@ class JwksVerifier private constructor(
         if ((payload?.get("sub") as? String).isNullOrEmpty()) {
             throw AuthError("token sub is missing or not a non-empty string (CONTRACT.md §10.1 rule 13)")
         }
+        // Rule 14. The member's presence marks a permission token, whatever its value.
+        if (payload != null && "permissions" in payload) {
+            if (!acceptPermissionTokens) {
+                throw AuthError(
+                    "token is a permission token (RPT), which is not a sign-in; see " +
+                        "acceptPermissionTokens (CONTRACT.md §10.1 rule 14)",
+                )
+            }
+            if (!isWellFormedPermissions(payload["permissions"])) {
+                throw AuthError("malformed permissions claim (CONTRACT.md §10.1 rule 14)")
+            }
+        }
     }
+
+    /** An array of `{resource_id: UUID, resource_scopes: [string], exp: integer}`; `[]` included. */
+    private fun isWellFormedPermissions(claim: Any?): Boolean =
+        claim is List<*> && claim.all { entry ->
+            entry is Map<*, *> &&
+                (entry["resource_id"] as? String)?.let(UUID_TEXT::matches) == true &&
+                (entry["resource_scopes"] as? List<*>)?.all { it is String } == true &&
+                isInteger(entry["exp"])
+        }
+
+    private fun isInteger(value: Any?): Boolean = value is Long || value is Int
 
     private fun verifiedJwt(token: String): SignedJWT {
         val parts = token.split(".")
@@ -686,6 +712,29 @@ class JwksVerifier private constructor(
 
         /** The stale-if-error bound beyond the TTL: held keys verify until TTL + 300 s after the last successful fetch. */
         private const val MAX_STALE_NANOS: Long = 300_000_000_000L
+
+        private val UUID_TEXT =
+            Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+        /**
+         * The permissions of an admitted token, without the entries past their
+         * own `exp`; `null` when it is not a permission token. The claim's shape
+         * was checked by [verifyAccessTokenSignature].
+         */
+        internal fun unexpiredPermissions(
+            claims: JWTClaimsSet,
+            nowEpochSec: Long = System.currentTimeMillis() / 1000,
+        ): List<RptPermission>? =
+            (claims.getClaim("permissions") as? List<*>)
+                ?.map { entry ->
+                    entry as Map<*, *>
+                    RptPermission(
+                        entry["resource_id"] as String,
+                        (entry["resource_scopes"] as List<*>).map { it as String },
+                        (entry["exp"] as Number).toLong(),
+                    )
+                }
+                ?.filter { it.exp > nowEpochSec - CLOCK_SKEW_SECONDS }
 
         /** The largest NumericDate that survives the conversion to milliseconds. */
         internal const val MAX_EPOCH_SECONDS: Long = Long.MAX_VALUE / 1000

@@ -164,7 +164,7 @@ class JwksFetchTest {
         }.apply { isDaemon = true }
         acceptor.start()
         try {
-            io.axiam.sdk.AxiamClient.builder("http://127.0.0.1:${server.localPort}/", TestSupport.TENANT_ID)
+            io.axiam.sdk.AxiamClient.builder("http://127.0.0.1:${server.localPort}/", TestSupport.TENANT_ID).acceptAnyTenantAudience()
                 .orgId(TestSupport.ORG_ID)
                 .build().use { c ->
                     c.jwksVerifier().setClockForTesting { now.get() }

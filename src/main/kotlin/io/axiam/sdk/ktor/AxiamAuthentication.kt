@@ -10,13 +10,16 @@ import io.axiam.sdk.annotations.AxiamRequireScopes
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.AuthzError
 import io.axiam.sdk.errors.AxiamException
+import io.axiam.sdk.errors.FieldError
 import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.mcp.McpGuardChallenges
 import io.axiam.sdk.mcp.challengeFor401
 import io.axiam.sdk.mcp.challengeFor403
 import io.axiam.sdk.mcp.isMetadataDocumentRequest
 import io.axiam.sdk.mcp.mcpGuardChallenges
 import io.axiam.sdk.oidc.RequestedPermission
+import io.axiam.sdk.oidc.RptPermission
 import io.axiam.sdk.oidc.umaChallengeHeader
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -41,8 +44,14 @@ import java.util.UUID
  * cookie), verifies it against AXIAM ([AxiamClient.verifySession], which applies
  * the full CONTRACT.md §10.1 minimum local-verification set: EdDSA/JWKS
  * signature with `alg` pinned before key lookup, REQUIRED `exp`, `nbf`, tenant
- * scoping, and `iss`/`aud` when configured), and injects the [AxiamUser] into the call
+ * scoping, `iss` when configured, `aud`, and the refusal of permission tokens), and injects the [AxiamUser] into the call
  * (readable via [axiamUser]).
+ *
+ * **The client must say which audience it serves** (§10.1, "Rule 6 at
+ * start-up"): `install` throws `ValidationError` unless the client was built with
+ * `expectedAudience(...)`/`expectedAudiences(...)` or with
+ * `acceptAnyTenantAudience()`, and not both. A permission token (UMA RPT) is
+ * refused unless the client was built with `acceptPermissionTokens()`.
  *
  * **A token that FAILS verification is rejected here with 401** (§15.3.3). An
  * earlier revision swallowed the `AuthError` and left the user attribute absent,
@@ -96,11 +105,19 @@ val AxiamAuthentication = createApplicationPlugin(
         "AxiamAuthentication requires an AxiamClient (config.client = ...)"
     }
     val challenger = pluginConfig.umaChallenge
+    val policy = client.guardPolicy
+    if (pluginConfig.resourceMetadataUrl != null && policy.acceptAnyTenantAudience) {
+        val message = "AxiamAuthentication: resourceMetadataUrl cannot be combined with " +
+            "acceptAnyTenantAudience; set expectedAudience to the document's resource (CONTRACT.md §28.5 rule 2)"
+        throw ValidationError(message, listOf(FieldError("acceptAnyTenantAudience", message)))
+    }
     val mcpChallenges = mcpGuardChallenges(
         pluginConfig.resourceMetadataUrl,
         client.expectedAudience(),
         "AxiamAuthentication",
     )
+    // Rule 6 at start-up: refused here, before the first request.
+    policy.requireAudienceDecision("install(AxiamAuthentication)")
     onCall { call ->
         call.attributes.put(CLIENT_KEY, client)
         challenger?.let { call.attributes.put(CHALLENGER_KEY, it) }
@@ -265,7 +282,7 @@ suspend fun ApplicationCall.requireAuth(): AxiamUser? {
  */
 suspend fun ApplicationCall.requireRole(vararg roles: String): AxiamUser? {
     val user = requireAuth() ?: return null
-    if (!user.rolesClaimPresent || roles.none { it in user.roles }) {
+    if (user.permissions != null || !user.rolesClaimPresent || roles.none { it in user.roles }) {
         respondError(HttpStatusCode.Forbidden, "authorization_denied", "caller lacks a required role")
         return null
     }
@@ -284,7 +301,7 @@ suspend fun ApplicationCall.requireRole(vararg roles: String): AxiamUser? {
  */
 suspend fun ApplicationCall.requireScope(vararg scopes: String): AxiamUser? {
     val user = requireAuth() ?: return null
-    if (scopes.none { it in user.scopes }) {
+    if (user.permissions != null || scopes.none { it in user.scopes }) {
         respondError(HttpStatusCode.Forbidden, "authorization_denied", "caller lacks a required scope")
         return null
     }
@@ -295,6 +312,10 @@ suspend fun ApplicationCall.requireScope(vararg scopes: String): AxiamUser? {
  * §11 `require_access`: checks `(action, resourceId[, scope])` for the
  * authenticated caller. 401 if unauthenticated, 400 if [resourceId] is not a
  * UUID, 403 if denied, 503 if the authz endpoint is unreachable (fail closed).
+ *
+ * A permission token (RPT) passes only when one of its
+ * [AxiamUser.permissions] names [resourceId] and [action]; the server check
+ * still runs for such a pair and its answer is final.
  */
 suspend fun ApplicationCall.requireAccess(
     action: String,
@@ -304,6 +325,12 @@ suspend fun ApplicationCall.requireAccess(
     val user = requireAuth() ?: return null
     if (!isUuid(resourceId)) {
         respondError(HttpStatusCode.BadRequest, "invalid_request", "missing or invalid resource identifier")
+        return null
+    }
+    // §11.2 rule 12: a permission token narrows what its user may do. Outside
+    // its own list the answer is no, without asking the server.
+    if (user.permissions?.none { it.covers(action, resourceId) } == true) {
+        denied(action, resourceId, scope, reasonCode = null)
         return null
     }
     return try {
@@ -376,6 +403,9 @@ suspend fun ApplicationCall.enforce(vararg annotations: Annotation): AxiamUser? 
     // `onCall`, before this helper (and any handler) could run.
     return user
 }
+
+private fun RptPermission.covers(action: String, resourceId: String): Boolean =
+    UUID.fromString(this.resourceId) == UUID.fromString(resourceId) && action in resourceScopes
 
 /**
  * The single deny path for a resource check: a 403, carrying one

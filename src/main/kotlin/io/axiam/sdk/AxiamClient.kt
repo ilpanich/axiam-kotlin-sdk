@@ -5,6 +5,7 @@ import io.axiam.sdk.errors.AuthzError
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.internal.AuthHeaderInterceptor
+import io.axiam.sdk.internal.GuardPolicy
 import io.axiam.sdk.internal.JwksVerifier
 import io.axiam.sdk.internal.PresentedProofs
 import io.axiam.sdk.internal.NoSessionCredentialsNetworkInterceptor
@@ -141,7 +142,7 @@ class AxiamClient private constructor(
     private val revocationFeed: RevocationFeed? get() = core.revocationFeed
 
     /** CONTRACT.md §10.1 rule 6 — unset (the default) means "do not check". */
-    private val expectedAudience: String? get() = core.expectedAudience
+    internal val guardPolicy: GuardPolicy get() = core.guardPolicy
 
     private val httpClient: OkHttpClient get() = core.httpClient
     private val refreshGuard: RefreshGuard get() = core.refreshGuard
@@ -245,7 +246,7 @@ class AxiamClient private constructor(
         val tenantId: String,
         val expectedIssuer: String?,
         val revocationFeed: RevocationFeed?,
-        val expectedAudience: String?,
+        val guardPolicy: GuardPolicy,
         val httpClient: OkHttpClient,
         val refreshGuard: RefreshGuard,
         val jwksVerifier: JwksVerifier,
@@ -369,7 +370,12 @@ class AxiamClient private constructor(
                     tenantId = tenantId,
                     expectedIssuer = b.expectedIssuer,
                     revocationFeed = b.revocationFeed,
-                    expectedAudience = b.expectedAudience,
+                    guardPolicy = GuardPolicy(
+                        b.expectedAudience,
+                        b.expectedAudiences,
+                        b.acceptAnyTenantAudience,
+                        b.acceptPermissionTokens,
+                    ),
                     httpClient = httpClient,
                     refreshGuard = RefreshGuard(),
                     jwksVerifier = JwksVerifier(baseUrl, jwksTls.withIdentity),
@@ -476,7 +482,7 @@ class AxiamClient private constructor(
      * rule 2 forbids adding one, since "expected audience" is this exact
      * setting under whatever name the SDK already gives it.
      */
-    fun expectedAudience(): String? = expectedAudience
+    fun expectedAudience(): String? = guardPolicy.audiences.singleOrNull()
 
     /**
      * The CONTRACT.md §27 management API, acting as this client's session.
@@ -1519,6 +1525,13 @@ class AxiamClient private constructor(
      * ([JwksVerifier.verifySignatureOnlyUnchecked]) is NOT a substitute for
      * this method.
      *
+     * The audience decision is required: see [Builder.expectedAudience] and
+     * [Builder.acceptAnyTenantAudience]. A permission token (RPT) is refused
+     * unless [Builder.acceptPermissionTokens] was set.
+     *
+     * @throws io.axiam.sdk.errors.ValidationError before the token is read,
+     *   when the client was built with no audience decision or with two
+     * @throws AuthError when the token does not verify
      * @param presentedProofs what the caller proved on THIS connection —
      *   [PresentedProofs.none] (the default) if the transport has no evidence
      *   to offer, which is the correct answer for every caller that has not
@@ -1532,13 +1545,19 @@ class AxiamClient private constructor(
         // `typ` other than `at+jwt`, a `purpose` claim and a missing `kid` are
         // all refused — the MFA-challenge and WebAuthn-state tokens share the
         // key). The signature-only primitive is deliberately not used here.
-        val claims = jwksVerifier.verifyAccessTokenSignature(token)
+        val policy = guardPolicy
+        // A configuration error, reported before the token is read: not a 401.
+        policy.requireAudienceDecision("verifySession")
+        val claims = jwksVerifier.verifyAccessTokenSignature(token, policy.acceptPermissionTokens)
         JwksVerifier.assertLocalClaims(
             claims = claims,
             configuredTenantId = tenantId,
             expectedIssuer = expectedIssuer,
-            expectedAudience = expectedAudience,
         )
+        // Rule 6 — at least one of the expected audiences, unless the application opted out.
+        if (!policy.acceptAnyTenantAudience && claims.audience.orEmpty().none { it in policy.audiences }) {
+            throw AuthError("token aud does not contain the configured expected audience")
+        }
         // §10.1 rule 9 (contract 1.51): a bound token needs evidence this
         // entry point either received or does not have. Placed after the
         // claim checks (an expired-but-bound token should say "expired", not
@@ -1579,7 +1598,14 @@ class AxiamClient private constructor(
             null
         }
         val scopes = scope?.split(' ')?.filter { it.isNotEmpty() } ?: emptyList()
-        return AxiamUser(sub, tenantId, roles ?: emptyList(), scopes, rolesClaimPresent = roles != null)
+        return AxiamUser(
+            sub,
+            tenantId,
+            roles ?: emptyList(),
+            scopes,
+            rolesClaimPresent = roles != null,
+            permissions = JwksVerifier.unexpiredPermissions(claims),
+        )
     }
 
     // ---- OIDC / SSO relying-party helpers (CONTRACT.md §12) --------------
@@ -3235,6 +3261,9 @@ class AxiamClient private constructor(
         internal var oidcClockSkewSec: Int? = null
         internal var expectedIssuer: String? = null
         internal var expectedAudience: String? = null
+        internal var expectedAudiences: List<String>? = null
+        internal var acceptAnyTenantAudience: Boolean = false
+        internal var acceptPermissionTokens: Boolean = false
         internal var revocationFeed: RevocationFeed? = null
         internal var actingTenant: UUID? = null
 
@@ -3298,13 +3327,41 @@ class AxiamClient private constructor(
         fun revocationFeed(feed: RevocationFeed) = apply { revocationFeed = feed }
 
         /**
-         * CONTRACT.md §10.1 rule 6 — an audience the §10 guard
-         * ([AxiamClient.verifySession]) requires an inbound access token's
-         * `aud` to contain. OPTIONAL and unset by default: leaving it unset
-         * means the audience is not checked. A resource server guarding a
-         * user-facing API SHOULD set `axiam:user`.
+         * The audience the §10 guard ([AxiamClient.verifySession] and the Ktor
+         * plugin) requires in an inbound token's `aud` (CONTRACT.md §10.1
+         * rule 6). A guard refuses to start unless an audience is named or
+         * [acceptAnyTenantAudience] is set; a client without a guard needs
+         * neither. A resource server for people expects `axiam:user`, one for
+         * machines `axiam:m2m`.
          */
         fun expectedAudience(audience: String) = apply { expectedAudience = audience }
+
+        /**
+         * As [expectedAudience], for a resource server that answers to several:
+         * a token passes when its `aud` contains at least one of them, compared
+         * exactly. Given together with [expectedAudience], both must name the
+         * same set.
+         */
+        fun expectedAudiences(vararg audiences: String) = apply { expectedAudiences = audiences.toList() }
+
+        /**
+         * Lets the guard admit an access token issued for any service of this
+         * tenant, another resource server's or a machine's included; every
+         * other rule still applies. It cannot be combined with an expected
+         * audience.
+         */
+        @JvmOverloads
+        fun acceptAnyTenantAudience(accept: Boolean = true) = apply { acceptAnyTenantAudience = accept }
+
+        /**
+         * For a UMA resource server: lets the guard admit a permission token
+         * (RPT) with a well-formed `permissions` claim (CONTRACT.md §10.1
+         * rule 14), which it otherwise refuses. The identity then carries
+         * [AxiamUser.permissions], and a handler behind the bare guard must look
+         * at them: reaching it proves only that the token is genuine.
+         */
+        @JvmOverloads
+        fun acceptPermissionTokens(accept: Boolean = true) = apply { acceptPermissionTokens = accept }
 
         /** Organization slug (mutually exclusive with [orgId]; last call wins). */
         fun orgSlug(slug: String) = apply {

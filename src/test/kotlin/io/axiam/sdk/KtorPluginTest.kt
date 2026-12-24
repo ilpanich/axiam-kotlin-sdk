@@ -90,7 +90,7 @@ class KtorPluginTest {
         return jwt.serialize()
     }
 
-    private fun client() = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).build()
+    private fun client() = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience().build()
 
     @Test
     fun `requireAuth rejects an unauthenticated request with 401`() = testApplication {

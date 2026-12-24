@@ -34,7 +34,8 @@ import java.net.http.HttpResponse
  *
  * Run (from the repo root):
  * ```
- * AXIAM_BASE_URL=... AXIAM_INVOICE_ID=... ./gradlew runUmaClientExample
+ * AXIAM_BASE_URL=... AXIAM_TENANT_ID=... AXIAM_INVOICE_ID=... AXIAM_USER_TOKEN=... \
+ *   ./gradlew runUmaClientExample
  * ```
  */
 object UmaClientExample {
@@ -54,7 +55,8 @@ object UmaClientExample {
         // The exchange is a token-endpoint grant, so this client is confidential.
         val client = AxiamClient.builder(
             env("AXIAM_BASE_URL", "https://localhost:8443"),
-            env("AXIAM_TENANT_SLUG", "acme"),
+            // The token endpoint takes the tenant's UUID.
+            env("AXIAM_TENANT_ID", "00000000-0000-0000-0000-000000000000"),
         )
             .oidcClientId(env("AXIAM_OIDC_CLIENT_ID", "invoices-client"))
             .oidcClientSecret(env("AXIAM_OIDC_CLIENT_SECRET", "client-secret"))

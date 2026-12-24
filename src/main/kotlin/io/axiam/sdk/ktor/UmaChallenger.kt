@@ -27,6 +27,11 @@ import io.axiam.sdk.Sensitive
  * outage turn a deny into a 503 would hand the outage a second consequence,
  * and letting it turn into an allow would be a security bug.
  *
+ * **The guard has to accept what the challenge sends callers to fetch.** A
+ * resource server with a challenger builds its client with
+ * `acceptPermissionTokens()` and `expectedAudience("axiam:user")`, the audience
+ * of an RPT; otherwise the RPT the caller redeems the ticket for is a 401.
+ *
  * @property realm the protection realm named in the header
  * @property asUri the authorization server the caller should redeem the ticket
  *   at — normally this deployment's issuer, read from discovery rather than

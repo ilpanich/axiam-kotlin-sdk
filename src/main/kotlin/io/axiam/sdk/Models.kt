@@ -1,5 +1,6 @@
 package io.axiam.sdk
 
+import io.axiam.sdk.oidc.RptPermission
 import java.util.UUID
 
 /**
@@ -31,6 +32,12 @@ import java.util.UUID
  *                    when it was absent or malformed. `false` means "the token
  *                    says nothing about roles (ask for the `roles` scope)",
  *                    `true` with an empty [roles] means "the user holds none"
+ * @property permissions `null` for an ordinary token. For a permission token
+ *                    (RPT), admitted only with `acceptPermissionTokens`, the
+ *                    resources and actions its unexpired entries allow, possibly
+ *                    none. Such an identity has no roles to speak of: the §11
+ *                    helpers refuse it role and scope checks and hold
+ *                    `requireAccess` within this list
  */
 data class AxiamUser @JvmOverloads constructor(
     val userId: String,
@@ -38,6 +45,7 @@ data class AxiamUser @JvmOverloads constructor(
     val roles: List<String>,
     val scopes: List<String> = emptyList(),
     val rolesClaimPresent: Boolean = roles.isNotEmpty(),
+    val permissions: List<RptPermission>? = null,
 )
 
 /**

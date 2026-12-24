@@ -102,7 +102,7 @@ class KtorEnforceTest {
 
     @Test
     fun `enforce honors the annotation set and accepts a cookie-sourced token`() = testApplication {
-        val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).build()
+        val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience().build()
         application {
             install(AxiamAuthentication) { client = axiam }
             routing {
@@ -124,7 +124,7 @@ class KtorEnforceTest {
     @Test
     fun `enforce fails closed with 503 when the authz endpoint is down`() = testApplication {
         authzUp = false
-        val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).build()
+        val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience().build()
         application {
             install(AxiamAuthentication) { client = axiam }
             routing {
@@ -141,7 +141,7 @@ class KtorEnforceTest {
 
     @Test
     fun `enforce with no axiam annotations is a passthrough`() = testApplication {
-        val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).build()
+        val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience().build()
         application {
             install(AxiamAuthentication) { client = axiam }
             routing {
@@ -156,7 +156,7 @@ class KtorEnforceTest {
     }
 
     private fun scopeRoute(markerAnnotations: Array<Annotation>, scope: String, roles: List<String>?) = testApplication {
-        val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).build()
+        val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience().build()
         application {
             install(AxiamAuthentication) { client = axiam }
             routing {
