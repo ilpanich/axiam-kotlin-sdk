@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- A manifest with two resources of one name under one parent is refused when it is built, before
+  any request. Merge them into one spec.
+
 ### Added
 
 - `axiamOidcLogin(tenantId = …)`: the tenant UUID of the code exchange (§12.8 rule 5).

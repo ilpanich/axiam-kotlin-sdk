@@ -46,8 +46,14 @@ internal object ManifestValidation {
         uniqueNames("user", manifest.users.map { it.key to it.username }, problems)
         uniqueNames("service_account", manifest.serviceAccounts.map { it.key to it.name }, problems)
 
+        // §27.6.1: two entries of one name under one parent would create one resource twice.
+        val named = mutableSetOf<Pair<String?, String>>()
         for (resource in manifest.resources) {
             val parent = resource.parent
+            if (!named.add(parent to resource.name)) {
+                val under = if (parent == null) "no parent" else "parent '$parent'"
+                problems += "resource name '${resource.name}' is declared more than once under $under"
+            }
             if (parent != null && parent !in resourceKeys) {
                 problems += "resource '${resource.key}' names parent '$parent', which no " +
                     "resource declares"

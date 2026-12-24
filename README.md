@@ -2505,11 +2505,14 @@ for ((action, created) in report.createdServiceAccounts()) {
 **Changing `inherit` is unassign-then-assign.** A binding `Update` — the same scope with another
 `inherit` — first unassigns
 the previous binding, then assigns the new one, carrying the previous binding's `tenant_scope`
-across. If the assign half fails, the previous binding is re-assigned so the subject is never left
-holding neither, and the step reports `ApplyReport.Status.BINDING_UPDATE_FAILED` with
+across. If the assign half fails, the previous binding is re-assigned, and the step reports `ApplyReport.Status.BINDING_UPDATE_FAILED` with
 `StepOutcome.restoreSucceeded` (and, on `message`, the restore's own error when it too failed) —
 not only a message string. `inherit` reaches the wire only as `false`: an omitted or `true` value
 is never sent (§27.13 S-10 rule 1).
+
+Only a change of `inherit` on the same scope unassigns first. If the process ends between the two
+calls, the subject holds neither until the next `apply`; losing a role with a `deny` grant widens
+access. Two resources of one name under one parent are refused when the manifest is built.
 
 #### The `network` section (§27.6.2, contract 1.62)
 
