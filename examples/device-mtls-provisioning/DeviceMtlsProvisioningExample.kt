@@ -174,7 +174,11 @@ object DeviceMtlsProvisioningExample {
         AxiamClient.builder(baseUrl, tenant)
             .clientCertificate(Files.readAllBytes(cert), Files.readAllBytes(key))
             .build()
-            .use { println("$device may publish telemetry: ${it.can("telemetry:publish", "device/$device")}") }
+            .use {
+                // The certificate alone is not a session: this trades it for an access token.
+                it.authenticateDevice()
+                println("$device may publish telemetry: ${it.can("telemetry:publish", "device/$device")}")
+            }
     }
 
     /**
@@ -208,7 +212,7 @@ object DeviceMtlsProvisioningExample {
     }
 
     private fun client(): AxiamClient =
-        AxiamClient.builder(baseUrl, tenant).orgSlug(tenant).build()
+        AxiamClient.builder(baseUrl, tenant).orgSlug(env("AXIAM_ORG_SLUG", tenant)).build()
 
     /**
      * Writes [content] readable only by this user.

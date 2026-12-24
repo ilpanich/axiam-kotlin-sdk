@@ -60,7 +60,7 @@ object ManagementManifestExample {
             .addToGroup("alice", "staff")
             .build()
 
-        AxiamClient.builder(baseUrl, tenant).orgSlug(tenant).build().use { client ->
+        AxiamClient.builder(baseUrl, tenant).orgSlug(env("AXIAM_ORG_SLUG", tenant)).build().use { client ->
             client.login(admin, password)
 
             // plan() issues reads and nothing else — it cannot change the

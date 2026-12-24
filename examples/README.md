@@ -11,11 +11,14 @@ all connection details from the environment, with safe defaults.
 | OIDC / SSO login | [`oidc-login/OidcLoginExample.kt`](oidc-login/OidcLoginExample.kt) | The nine §12 operations: `oidcDiscover`/`oidcBegin`/`oidcExchange`, `loginClientCredentials`, `introspect`/`revoke` |
 | Reactor | [`reactor/ReactorExample.kt`](reactor/ReactorExample.kt) | The §22 AMQP extension actor: `reactorServe`, a signed allow/deny/mutate reply, and the `ext.` allow-list |
 | OPAQUE login | [`opaque-login/OpaqueLoginExample.kt`](opaque-login/OpaqueLoginExample.kt) | The §23 OPAQUE (RFC 9807) exchange: `opaqueAvailable`, `loginOpaque`, the disabled-tenant fallback, and `opaqueEnrollment` |
+| Manifest | [`management-manifest/ManagementManifestExample.kt`](management-manifest/ManagementManifestExample.kt) | §27.6: `plan` then `apply`, one role on two resources, the `REMOVE` entries |
+| UMA resource server | [`uma-resource-server/UmaResourceServerExample.kt`](uma-resource-server/UmaResourceServerExample.kt) | §20: the permission-ticket challenge, and a guard that opts in to permission tokens |
+| UMA client | [`uma-client/UmaClientExample.kt`](uma-client/UmaClientExample.kt) | §20: answering the challenge above |
 
 ## Organization context (§5.1)
 
 `login` and `refresh` require **organization context in addition to the tenant** —
-a tenant slug is only unique within an organization. Both examples construct the
+a tenant slug is only unique within an organization. The password examples construct the
 client with a tenant slug **and** an org slug:
 
 ```kotlin
@@ -35,10 +38,12 @@ of `.orgSlug(...)` if you have the organization UUID.
 | `AXIAM_ORG_SLUG` | `acme` | Organization slug (§5.1) |
 | `AXIAM_EMAIL` | `user@example.com` | Login username/email |
 | `AXIAM_PASSWORD` | `changeme` | Login password |
+| `AXIAM_ORG_SLUG` | the tenant | Organization slug for the account-lifecycle and management examples |
+| `AXIAM_SERVICE_ACCOUNT_CERT_PATH`, `AXIAM_SERVICE_ACCOUNT_KEY_PATH` | _(required)_ | PEM certificate and key of the service account that asks for the UMA resource server's decisions; its role grants `authz:check_as` |
 | `AXIAM_TOTP_CODE` | `000000` | TOTP code (login-mfa only) |
 | `AXIAM_AMQP_URI` | _(required)_ | Broker URI, **`amqps://` only** (§8b) — reactor only |
 | `AXIAM_AMQP_CA_PEM` | _(unset)_ | Path to a PEM CA for a privately-issued broker certificate — reactor only |
-| `AXIAM_TENANT_ID` | _(required)_ | Tenant **UUID** (not the slug) the reactor is registered in — reactor only |
+| `AXIAM_TENANT_ID` | _(required)_ | Tenant **UUID** (not the slug): reactor, OIDC, PAR, device and UMA examples |
 | `AXIAM_REACTOR_ID` | _(required)_ | This reactor's own registration id (§22.1) — reactor only |
 | `AXIAM_AMQP_SUBKEY_HEX` | _(required)_ | The tenant's derived AMQP subkey, hex. A credential (§22.12) — reactor only |
 
