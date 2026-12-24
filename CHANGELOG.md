@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- A sign-in that completes after a later-started one has signed in now throws `AuthError`.
+- `deviceLogin`, `devicePoll`, `cibaAwait` and `cibaPoll` are abandoned with `AuthError` when the
+  client signs in or out while they run, also when started without a session. A device grant used
+  to sign another party in needs its own `AxiamClient`.
 - `oidcExchange`, and so the Ktor login, throws `AuthError` (reason `id_token_missing`) when the
   answer has no `id_token`. AXIAM always sends one.
 - A manifest with two resources of one name under one parent is refused when it is built, before
@@ -31,6 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A `401` that arrives for a token already replaced by a refresh is replayed with the current
+  token; no second refresh is made (contract 9 rule 6(d)).
+- Sign-ins are ordered by when they started: an older one that finishes late no longer replaces a
+  newer session.
+- A device or CIBA poll belongs to the session it was started in; after a sign-in or logout nothing
+  more is sent and no answer is returned.
+- The first send of a call is bound to the session it was asked in, not only its retries.
+- The tenant remembered for `opaqueEnrollmentForSelf` ends with its session.
+- A decision stored in the memo while `logout()` begins no longer survives it (contract 17.1).
+- `logout()` after `authenticateDevice()` now ends the session at the server with the device token
+  (contract 6.1 rule 11); before, it threw "no active session" and sent nothing.
 - A code exchange answered without the ID token it asked for (a nonce is expected, or the scope
   contains `openid`) is refused and its tokens are dropped. A refresh is not affected.
 - No request that changes state or spends a single-use credential is sent a second time by the HTTP

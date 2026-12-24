@@ -156,6 +156,11 @@ class SessionState(
     // How many times logout or close ran: a sign-in started before one adopts nothing.
     private var endings = 0L
     private var signInStarted = false
+    // §9 rule 8: sign-ins are ordered by when they were started, not by when they finish.
+    private var signInsStarted = 0L
+    private var lastAdopted = 0L
+    // §5.2.2 rule 2: the tenant of the signed-in principal's record, held for this session only.
+    val principalTenant = AtomicReference<java.util.UUID?>(null)
 
     // The refresh on the wire, for a logout that must not spend the same token again.
     private var inFlight: RefreshAttempt? = null
@@ -206,17 +211,24 @@ class SessionState(
 
     internal fun beginSignIn(): SignIn = synchronized(commitLock) {
         signInStarted = true
-        SignIn(endings)
+        SignIn(endings, ++signInsStarted)
     }
 
     /**
      * Replaces the session with what [signIn] received, in one step: cookies, CSRF token, device
      * token, generation, and whatever [record] keeps. Throws, adopting nothing, if logout or close
-     * ran since the sign-in began.
+     * ran since the sign-in began, or a sign-in started after it has been adopted.
      */
     internal fun adopt(signIn: SignIn, adoptedDeviceToken: String? = null, record: () -> Unit = {}) {
         synchronized(commitLock) {
             requireNotEnded(signIn)
+            if (signIn.order < lastAdopted) {
+                throw AuthError(
+                    "a sign-in started after this one has already signed in; nothing was signed in by this one",
+                )
+            }
+            lastAdopted = signIn.order
+            principalTenant.set(null)
             generation++
             val store = cookieManager.cookieStore
             store.cookies.toList()
@@ -241,12 +253,21 @@ class SessionState(
         synchronized(commitLock) { if (askedUnder == generation) action() }
     }
 
+    /** Whether the access token has changed since [sent] went out with the one it carries. */
+    fun rotatedSince(sent: okhttp3.Request): Boolean {
+        val bearer = sent.header("Authorization") ?: return false
+        val current = cachedAccessToken() ?: return false
+        return bearer.startsWith("Bearer ") && bearer != "Bearer $current"
+    }
+
     /** Takes the current session's credentials with it and signs the client out. */
     internal fun depart(): Departure = synchronized(commitLock) {
         val current = cachedAccessToken()
-        val access = refreshableAccessToken()
+        // §6.1 rule 11: a device token is what its own logout authenticates with.
+        val device = deviceToken()
+        val access = device ?: refreshableAccessToken()
         val claims = access?.let { decodeUnverifiedClaims(it) }
-        val usable = current != null &&
+        val usable = device != null || current != null &&
             (claims == null || claims.exp <= 0 || claims.exp * 1000L > System.currentTimeMillis())
         val jar = okhttp3.JavaNetCookieJar(cookieManager)
         val departure = Departure(
@@ -389,6 +410,7 @@ class SessionState(
         beginNewSession()
         csrf.set(null)
         deviceToken.set(null)
+        principalTenant.set(null)
     }
 
     /**

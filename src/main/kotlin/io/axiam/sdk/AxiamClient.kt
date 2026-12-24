@@ -202,8 +202,8 @@ class AxiamClient private constructor(
      * tenant — the whole failure this field exists to prevent.
      */
     private var principalTenantId: UUID?
-        get() = core.principalTenantId.get()
-        set(value) { core.principalTenantId.set(value) }
+        get() = session.principalTenant.get()
+        set(value) { session.principalTenant.set(value) }
 
     /**
      * CONTRACT.md §5.2 rule 1 / §5.2.3 rule 4 (contract 1.51) — what the last
@@ -270,7 +270,6 @@ class AxiamClient private constructor(
         val telemetry: TelemetryDispatcher,
         val jitter: () -> Double,
         val closed: java.util.concurrent.atomic.AtomicBoolean,
-        val principalTenantId: java.util.concurrent.atomic.AtomicReference<UUID?>,
         val principalReachGate: java.util.concurrent.atomic.AtomicReference<PrincipalReachGate?>,
         /**
          * CONTRACT.md §6.1 rule 7 — whether this session was built with a
@@ -411,7 +410,6 @@ class AxiamClient private constructor(
                     telemetry = telemetry,
                     jitter = b.jitterSource,
                     closed = closed,
-                    principalTenantId = java.util.concurrent.atomic.AtomicReference(null),
                     principalReachGate = principalReachGateRef,
                     presentsClientCertificate = b.clientCertPem != null,
                     tlsOffersPostQuantum = tls.offersPostQuantum,
@@ -992,10 +990,11 @@ class AxiamClient private constructor(
     /** `POST /api/v1/auth/logout` (§1) and clears in-memory session state. */
     suspend fun logout() {
         ensureOpen()
-        onCredentialChange()
         // §9 rule 9: the client is cleared first, whatever the server then answers, so that
         // neither a slow answer nor a late one can touch what signs in next.
         val departure = session.depart()
+        // §17.1 rule 9: after departing, so that a check answered until then leaves nothing behind.
+        onCredentialChange()
         // §5.2 rule 1: forgets the previous principal's reach, so the next principal to sign in
         // on this session is not refused (or wrongly allowed) on someone else's login.
         principalReachGate = null
@@ -1561,7 +1560,7 @@ class AxiamClient private constructor(
             enabled = retryEnabled,
             telemetry = telemetry,
             random = jitter,
-        ) { attempt -> sendCheck(body, "checkAccess", attempt, SessionTag(askedUnder, attempt > 1)) }
+        ) { attempt -> sendCheck(body, "checkAccess", attempt, SessionTag(askedUnder, true)) }
 
         // Only a decision the server actually returned is memoized: reaching
         // here means success, so §17.1 rule 7's ban on caching a failure is
@@ -3147,7 +3146,7 @@ class AxiamClient private constructor(
         path: String,
         body: JsonObject,
         // §9 rule 8: the session this request belongs to, read before it is sent.
-        sent: SessionTag = SessionTag(session.sessionGeneration(), false),
+        sent: SessionTag = SessionTag(session.sessionGeneration(), true),
     ): Response {
         val sentUnder = sent.generation
         val first = postJson(path, body, sent)
@@ -3159,9 +3158,13 @@ class AxiamClient private constructor(
             val observed = session.refreshableAccessToken()
             // A login, logout or close since the send: no refresh, no replay.
             if (observed != null && session.sessionGeneration() == sentUnder) {
+                // §9 rule 6(d): a token changed since the send is not refreshed again.
+                val rotated = session.rotatedSince(first.request)
                 first.close()
-                refreshGuard.refreshIfNeeded(observed, sentUnder) {
-                    session.doHttpRefresh(actingTenant, sentUnder)
+                if (!rotated) {
+                    refreshGuard.refreshIfNeeded(observed, sentUnder) {
+                        session.doHttpRefresh(actingTenant, sentUnder)
+                    }
                 }
                 // Compared again after any wait for the refresh, immediately before the replay.
                 if (session.sessionGeneration() != sentUnder) {

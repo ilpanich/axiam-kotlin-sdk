@@ -19,7 +19,8 @@ internal class SessionTag(val generation: Long, val required: Boolean)
 internal object Detached
 
 /** A sign-in's response cookies and CSRF token, held until the session is adopted. */
-internal class SignIn(val endings: Long) {
+/** [order] is this sign-in's place in the order in which sign-ins were started. */
+internal class SignIn(val endings: Long, val order: Long) {
     var url: HttpUrl? = null
         private set
     var cookies: List<Cookie> = emptyList()

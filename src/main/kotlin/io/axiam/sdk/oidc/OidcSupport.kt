@@ -1226,7 +1226,18 @@ internal class OidcSupport(
      * above. A client registered for mTLS-bound tokens works: the certificate
      * accompanies each poll.
      */
-    suspend fun devicePoll(params: DevicePollParams): OidcTokenSet = devicePoll(params, null, null)
+    suspend fun devicePoll(params: DevicePollParams): OidcTokenSet =
+        devicePoll(params, null, null, session.sessionGeneration())
+
+    /**
+     * A device or CIBA poll belongs to the session in effect when it started, or to "no
+     * session": a sign-in, logout or close since then abandons it, and nothing more is sent.
+     */
+    private fun requirePollSession(askedUnder: Long) {
+        if (session.sessionGeneration() != askedUnder) {
+            throw AuthError("the session changed (login, logout or close) while polling; the poll is abandoned")
+        }
+    }
 
     /**
      * [devicePoll] inside `deviceLogin`'s loop (C164-36): a §16 retry whose wait would end at or
@@ -1238,6 +1249,7 @@ internal class OidcSupport(
         params: DevicePollParams,
         deadline: java.time.Instant?,
         clock: CibaClock?,
+        askedUnder: Long,
     ): OidcTokenSet {
         val configuration = params.configuration ?: oidcDiscover()
         val clientId = requireClientId()
@@ -1265,9 +1277,11 @@ internal class OidcSupport(
             sleep = { wait -> if (clock != null) clock.sleep(java.time.Duration.ofMillis(wait.inWholeMilliseconds)) else delay(wait) },
         ) { _ ->
             ensureOpen()
+            requirePollSession(askedUnder)
             trace.lastStatus = null
             postToken(configuration, form, params.tenantId, withoutSession = true, devicePoll = true, trace = trace)
         }
+        requirePollSession(askedUnder)
         // No nonce: the device grant has no authorization request to carry one.
         val expectations = OidcIdToken.Expectations(
             issuer = configuration.issuer,
@@ -1307,6 +1321,7 @@ internal class OidcSupport(
      * cancels the login promptly rather than after the current interval.
      */
     suspend fun deviceLogin(params: DeviceLoginParams): OidcTokenSet {
+        val askedUnder = session.sessionGeneration()
         val configuration = params.configuration ?: oidcDiscover()
         val authorization = deviceAuthorize(
             DeviceAuthorizeParams(
@@ -1349,6 +1364,7 @@ internal class OidcSupport(
             }
             clock.sleep(java.time.Duration.ofSeconds(waitSeconds))
             ensureOpen()
+            requirePollSession(askedUnder)
 
             try {
                 return devicePoll(
@@ -1359,6 +1375,7 @@ internal class OidcSupport(
                     ),
                     deadline,
                     clock,
+                    askedUnder,
                 )
             } catch (e: OAuthProtocolError) {
                 when (e.error) {
@@ -1503,6 +1520,7 @@ internal class OidcSupport(
         trace: PollTrace,
         deadline: java.time.Instant? = null,
         clock: CibaClock? = null,
+        askedUnder: Long = session.sessionGeneration(),
     ): OidcTokenSet {
         val (clientId, secret) = cibaClientAuth("cibaPoll")
         val configuration = params.configuration ?: oidcDiscover()
@@ -1534,6 +1552,7 @@ internal class OidcSupport(
             retryable = { trace.lastStatus.let { it == null || io.axiam.sdk.internal.Retry.isRetryableStatus(it) } },
         ) { _ ->
             ensureOpen()
+            requirePollSession(askedUnder)
             trace.lastStatus = null
             val request = Request.Builder().url(url).post(form).build()
             val response = executeOAuth2Post(request, trace)
@@ -1556,6 +1575,7 @@ internal class OidcSupport(
                 parseJsonObject(it)
             }
         }
+        requirePollSession(askedUnder)
         // No nonce: a CIBA request carries none.
         val expectations = OidcIdToken.Expectations(
             issuer = configuration.issuer,
@@ -1569,6 +1589,7 @@ internal class OidcSupport(
 
     /** See [io.axiam.sdk.AxiamClient.cibaAwait]. */
     suspend fun cibaAwait(initiated: CibaInitiateResponse, params: CibaAwaitParams): OidcTokenSet {
+        val askedUnder = session.sessionGeneration()
         val clock = params.clock
         val configuration = params.configuration ?: oidcDiscover()
         val deadline = initiated.receivedAt.plusSeconds(initiated.expiresIn)
@@ -1587,6 +1608,7 @@ internal class OidcSupport(
             }
             clock.sleep(wait)
             ensureOpen()
+            requirePollSession(askedUnder)
             val trace = PollTrace()
             try {
                 return cibaPollTracked(
@@ -1594,6 +1616,7 @@ internal class OidcSupport(
                     trace,
                     deadline,
                     clock,
+                    askedUnder,
                 )
             } catch (e: OAuthProtocolError) {
                 when (e.error) {

@@ -614,7 +614,8 @@ tokens rather than holding it.
 finish, the MFA-setup and WebAuthn-setup completions, a plain WebAuthn authentication, and an
 SSO/federation completion each release an adopted device token on their own success — so, for
 example, calling `login()` after `authenticateDevice()` puts the client back on the login's cookie
-session, and the device bearer stops riding. `logout()` also releases it. `refresh()` does **not**:
+session, and the device bearer stops riding. `logout()` ends it at the server with the device
+token and releases it. `refresh()` does **not**:
 a device credential has no refresh token, so nothing about `refresh()` touches it either way.
 
 **A later `401` on the device token is never refreshed.** §6.1 rule 6 gives it no refresh token to
@@ -1196,6 +1197,9 @@ is no client-assertion role here, so `client_assertion` is never sent) and a cli
 DPoP-bound tokens (§14.2 rule 8): this SDK verifies DPoP proofs and does not generate them, so such
 a client's poll is refused `401 invalid_client`, which surfaces as above. A client registered for
 mTLS-bound tokens works: the certificate accompanies each poll.
+
+A device or CIBA poll belongs to the session in effect when it started (or to none): a sign-in,
+`logout()` or `close()` on the same client abandons it with `AuthError`.
 
 Per §14.3 rule 4, `deviceLogin` **returns** the token set; this SDK does not adopt it, matching its
 `loginClientCredentials` posture. See

@@ -97,7 +97,7 @@ class ManagementTransport internal constructor(
         // like any other.
         // §9 rule 8: a retry, or a later request of one operation, is not sent for another session.
         val tag = coroutineContext[OperationPin]?.tag(sessionState)
-            ?: SessionTag(sessionState.sessionGeneration(), false)
+            ?: SessionTag(sessionState.sessionGeneration(), true)
         if (method != "GET") {
             return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty, tag)
         }
@@ -222,7 +222,10 @@ class ManagementTransport internal constructor(
         val sentUnder = session.generation
         if (sessionState.sessionGeneration() != sentUnder) return first
         try {
-            refreshGuard.refreshIfNeeded(observed, sentUnder) { sessionState.doHttpRefresh(actingTenant, sentUnder) }
+            // §9 rule 6(d): a token changed since the send is not refreshed again.
+            if (!sessionState.rotatedSince(first.request)) {
+                refreshGuard.refreshIfNeeded(observed, sentUnder) { sessionState.doHttpRefresh(actingTenant, sentUnder) }
+            }
         } catch (_: AxiamException) {
             // The refresh failed (§9 rule 2): the caller gets the 401, an AuthError, whatever
             // the refresh's own failure was, and a GET's §16 runner does not try again.

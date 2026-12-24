@@ -202,6 +202,166 @@ class SessionRulesTest {
         return claims.substringAfter("\"sub\":\"").substringBefore('"')
     }
 
+    // ---- the late 401 (contract 9 rule 6(d), required test) ----
+
+    @Test
+    fun aLate401ForAnEarlierTokenIsReplayedWithoutASecondRefresh() {
+        for (path in listOf(CHECK, USERS)) {
+            run { client.login("a@example.com", "pw") }
+            server.requests.clear()
+            val rotated = token("a", 1200)
+            val gate = server.hold(path)
+            gate.answer = MockResponse().setResponseCode(401)
+            val call = bg<Any?> {
+                if (path == CHECK) client.can("read", ORG) else client.management().users().listAll()
+            }
+            gate.await()
+            server.answerOnce(REFRESH, session("a", rotated))
+            run { client.refresh() }
+
+            gate.released.countDown()
+
+            assertEquals(null, failureOf(call), path)
+            assertEquals(1, server.count(REFRESH), path)
+            assertEquals(2, server.count(path), path)
+            assertEquals("Bearer $rotated", server.last(path).getHeader("Authorization"), path)
+        }
+    }
+
+    // ---- sign-ins are ordered by start ----
+
+    @Test
+    fun aSignInThatCompletesAfterALaterOneWasAdoptedIsNotAdopted() {
+        val gate = server.hold(LOGIN)
+        val older = bg { client.login("a@example.com", "pw") }
+        gate.await()
+        run { client.login("b@example.com", "pw") }
+        gate.released.countDown()
+
+        assertTrue(failureOf(older) is AuthError, "${failureOf(older)}")
+        run { client.management().users().listAll() }
+        assertEquals("b", subjectSent())
+    }
+
+    @Test
+    fun aLaterSignInThatFailsDoesNotStopTheEarlierOne() {
+        val gate = server.hold(LOGIN)
+        val older = bg { client.login("a@example.com", "pw") }
+        gate.await()
+        server.answerOnce(LOGIN, MockResponse().setResponseCode(401))
+        assertTrue(failure { client.login("b@example.com", "pw") } is AuthError)
+        gate.released.countDown()
+
+        assertEquals(null, failureOf(older))
+        run { client.management().users().listAll() }
+        assertEquals("a", subjectSent())
+    }
+
+    // ---- a poll belongs to the session it was started in ----
+
+    /** A clock whose next wait runs [during] instead of sleeping. */
+    private class ActingClock(private var during: (suspend () -> Unit)?) : CibaClock {
+        private var now = Instant.now()
+
+        override fun now(): Instant = now
+
+        override suspend fun sleep(duration: Duration) {
+            now = now.plus(duration)
+            val then = during
+            during = null
+            then?.invoke()
+        }
+    }
+
+    @Test
+    fun aWaitingPollIsAbandonedBySignInAndLogout() {
+        val loops = listOf<suspend (CibaClock) -> Unit>(
+            { clock -> client.deviceLogin(DeviceLoginParams(onUserCode = { }).also { it.clock = clock }) },
+            { clock ->
+                client.cibaAwait(
+                    CibaInitiateResponse(Sensitive.of("r"), 600, 5, Instant.now()),
+                    CibaAwaitParams(clock = clock),
+                )
+            },
+        )
+        val changes = listOf<Pair<Boolean, suspend () -> Unit>>(
+            true to { client.login("b@example.com", "pw") },
+            true to { client.logout() },
+            // a client that held no session is bound to that state
+            false to { client.login("a@example.com", "pw") },
+        )
+        for (loop in loops) {
+            for ((signedIn, change) in changes) {
+                client.close()
+                client = builder().build()
+                if (signedIn) run { client.login("a@example.com", "pw") }
+                server.requests.clear()
+
+                val failed = failure { loop(ActingClock(change)) }
+
+                assertTrue(failed is AuthError && failed.message!!.contains("session"), "$failed")
+                assertEquals(0, server.count(TOKEN), "a poll was sent for the old session")
+            }
+        }
+    }
+
+    @Test
+    fun theAnswerToAPollSentForTheOldSessionIsNotReturned() {
+        val polls = listOf<suspend () -> Any>(
+            { client.devicePoll(DevicePollParams(Sensitive.of("d"))) },
+            { client.cibaPoll(CibaPollParams(Sensitive.of("r"))) },
+        )
+        for (poll in polls) {
+            run { client.login("a@example.com", "pw") }
+            val gate = server.hold(TOKEN)
+            gate.answer = tokens("profile")
+            val call = bg { poll() }
+            gate.await()
+            run { client.login("b@example.com", "pw") }
+            gate.released.countDown()
+
+            assertTrue(failureOf(call) is AuthError, "${failureOf(call)}")
+        }
+    }
+
+    // ---- the principal tenant ----
+
+    @Test
+    fun thePrincipalTenantDoesNotOutliveItsSession() {
+        val endings = listOf<suspend () -> Unit>(
+            { client.logout() },
+            { client.webauthnDiscoverableFinish(Sensitive.of("t"), "{}") },
+        )
+        for (ending in endings) {
+            run { client.login("a@example.com", "pw") }
+            run { ending() }
+            server.requests.clear()
+
+            val failed = failure { client.opaqueEnrollmentForSelf("pw".toCharArray()) }
+
+            assertTrue(failed is NetworkError && failed.message!!.contains("principal tenant"), "$failed")
+            assertEquals(0, server.requests.size)
+        }
+    }
+
+    // ---- a device token's logout (contract 6.1 rule 11) ----
+
+    @Test
+    fun logoutAfterADeviceSignInEndsItAtTheServerWithTheDeviceToken() {
+        client.close()
+        client = builder()
+            .clientCertificate(identity.certificatePem().toByteArray(), identity.privateKeyPkcs8Pem().toByteArray())
+            .build()
+        run { client.authenticateDevice() }
+
+        run { client.logout() }
+
+        assertEquals(1, server.count(LOGOUT))
+        assertTrue(server.last(LOGOUT).getHeader("Authorization")!!.startsWith("Bearer "))
+        assertEquals(0, server.count(REFRESH))
+        assertTrue(failure { client.management().users().listAll() } is AuthError)
+    }
+
     // ---- the code exchange's ID token ----
 
     @Test
@@ -215,6 +375,88 @@ class SessionRulesTest {
         }
         server.answerOnce(TOKEN, tokens("openid"))
         run { client.oidcRefresh(OidcRefreshParams(Sensitive.of("r"))) } // not for a refresh
+    }
+
+    // ---- a first attempt belongs to the session it was asked in ----
+
+    /** Holds the next request to [path] before it reaches the SDK's own interceptors. */
+    private class HeldSend(private val path: String) : okhttp3.Interceptor {
+        val created = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        private val armed = AtomicBoolean(true)
+
+        override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+            if (chain.request().url.encodedPath == path && armed.compareAndSet(true, false)) {
+                created.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+            return chain.proceed(chain.request())
+        }
+    }
+
+    @Test
+    fun aCallNotYetSentIsNotSentForTheNextSession() {
+        for (path in listOf(CHECK, USERS)) {
+            val held = HeldSend(path)
+            client.close()
+            client = builder().httpClient(okhttp3.OkHttpClient.Builder().addInterceptor(held).build()).build()
+            run { client.login("a@example.com", "pw") }
+            server.requests.clear()
+            val call = bg<Any?> {
+                if (path == CHECK) client.can("read", ORG) else client.management().users().listAll()
+            }
+            assertTrue(held.created.await(10, TimeUnit.SECONDS))
+            run { client.login("b@example.com", "pw") }
+            held.release.countDown()
+
+            assertTrue(failureOf(call) is AuthError, "$path ${failureOf(call)}")
+            assertEquals(0, server.count(path), "$path was sent with the next session's credentials")
+        }
+    }
+
+    // ---- logout and the decision memo (contract 17.1 rule 9) ----
+
+    @Test
+    fun aDecisionStoredWhileLogoutBeginsDoesNotSurviveIt() {
+        client.close()
+        client = builder().decisionMemoTtl(Duration.ofSeconds(5)).build()
+        run { client.login("a@example.com", "pw") }
+        val session = field(client, "session")
+        val lock = field(session, "commitLock")
+        var logout: Thread? = null
+        synchronized(lock) {
+            // logout stops at the lock it needs, after whatever it does before departing
+            logout = Thread { run { client.logout() } }.also { it.start() }
+            val until = System.currentTimeMillis() + 10_000
+            while (logout!!.state != Thread.State.BLOCKED && System.currentTimeMillis() < until) Thread.sleep(5)
+            assertEquals(Thread.State.BLOCKED, logout!!.state)
+            // what an answered check does while A's session is still current
+            (field(client, "decisionMemo") as DecisionMemo)
+                .put(DecisionMemo.key(null, ORG, "read", null, null), AccessResult(allowed = true))
+        }
+        logout!!.join(10_000)
+
+        var answered: Boolean? = null
+        failure { answered = client.can("read", ORG) }
+
+        assertEquals(null, answered, "the check was answered from A's memo")
+    }
+
+    private fun field(owner: Any, name: String): Any {
+        owner.javaClass.declaredMethods.firstOrNull { it.name == "get${name.replaceFirstChar(Char::uppercase)}" }
+            ?.let {
+                it.isAccessible = true
+                return it.invoke(owner)!!
+            }
+        var type: Class<*>? = owner.javaClass
+        while (type != null) {
+            type.declaredFields.firstOrNull { it.name == name }?.let {
+                it.isAccessible = true
+                return it.get(owner)!!
+            }
+            type = type.superclass
+        }
+        error("no field $name")
     }
 
     // ---- a manifest naming one resource twice ----
