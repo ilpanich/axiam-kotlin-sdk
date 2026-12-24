@@ -202,6 +202,21 @@ class SessionRulesTest {
         return claims.substringAfter("\"sub\":\"").substringBefore('"')
     }
 
+    // ---- the code exchange's ID token ----
+
+    @Test
+    fun aCodeExchangeAnsweredWithoutAnIdTokenIsRefused() {
+        for ((nonce, scope) in listOf("n" to "profile", "" to "openid profile")) {
+            server.answerOnce(TOKEN, tokens(scope))
+            val failed = failure {
+                client.oidcExchange(OidcExchangeParams("code", Sensitive.of("v"), "https://app.example/cb", nonce))
+            }
+            assertEquals("id_token_missing", (failed as? AuthError)?.reason, "$failed")
+        }
+        server.answerOnce(TOKEN, tokens("openid"))
+        run { client.oidcRefresh(OidcRefreshParams(Sensitive.of("r"))) } // not for a refresh
+    }
+
     // ---- a manifest naming one resource twice ----
 
     @Test

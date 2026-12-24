@@ -541,6 +541,7 @@ internal class OidcSupport(
             "client_secret" to oidcClientSecret?.expose(),
         )
         val json = postToken(configuration, form, params.tenantId)
+        requireIdToken(json, params.nonce)
         val expectations = OidcIdToken.Expectations(
             issuer = configuration.issuer,
             clientId = clientId,
@@ -2276,6 +2277,21 @@ internal class OidcSupport(
      * refresh token from a response whose ID token was rejected (§12.4
      * rule 7).
      */
+    /**
+     * OIDC Core 3.1.3.3: a code exchange that asked for `openid` (the answer's `scope` says so, or
+     * a nonce is expected) is answered with an ID token. Without one nothing would be checked, so
+     * the other tokens are dropped.
+     */
+    private fun requireIdToken(json: JsonObject, nonce: String?) {
+        val openid = !nonce.isNullOrEmpty() || "openid" in json.strOrNull("scope").orEmpty().split(" ")
+        if (openid && json.strOrNull("id_token") == null) {
+            throw AuthError(
+                "the authorization server answered the code exchange without an id_token; its tokens are discarded",
+                "id_token_missing",
+            )
+        }
+    }
+
     private suspend fun toTokenSet(
         json: JsonObject,
         configuration: OidcConfiguration,

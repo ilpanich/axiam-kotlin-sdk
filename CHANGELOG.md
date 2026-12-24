@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- `oidcExchange`, and so the Ktor login, throws `AuthError` (reason `id_token_missing`) when the
+  answer has no `id_token`. AXIAM always sends one.
 - A manifest with two resources of one name under one parent is refused when it is built, before
   any request. Merge them into one spec.
 
@@ -29,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A code exchange answered without the ID token it asked for (a nonce is expected, or the scope
+  contains `openid`) is refused and its tokens are dropped. A refresh is not affected.
 - No request that changes state or spends a single-use credential is sent a second time by the HTTP
   transport (contract 34.2 P11): every sign-in, code and grant exchange, device and CIBA poll,
   account operation and write. A connection that fails before the request is written still falls

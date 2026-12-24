@@ -41,17 +41,30 @@ class OidcLoginBindingHooksTest {
     private lateinit var server: MockWebServer
     private lateinit var dispatcher: OidcTestKit.RoutingDispatcher
     private val tokenRequests = AtomicInteger()
+
+    /** The nonce the last login put in its authorization URL; the exchange's ID token carries it. */
+    @Volatile private var issuedNonce = "n"
+    private val signingKey = OidcTestKit.generateSigningKey()
     private val redirectUri = "https://app.example.com/callback"
     private val cookieName = "__Host-axiam_oidc_bind"
 
     @BeforeEach
     fun setUp() {
         server = MockWebServer()
-        dispatcher = OidcTestKit.routingDispatcher(server, OidcTestKit.generateSigningKey())
+        dispatcher = OidcTestKit.routingDispatcher(server, signingKey)
         dispatcher.on("/oauth2/token") {
             tokenRequests.incrementAndGet()
             MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json")
-                .setBody(OidcTestKit.tokenResponseJson(accessToken = "acc"))
+                .setBody(
+                    OidcTestKit.tokenResponseJson(
+                        accessToken = "acc",
+                        idToken = OidcTestKit.signIdToken(
+                            signingKey,
+                            issuer = server.url("/").toString().trimEnd('/'),
+                            nonce = issuedNonce,
+                        ),
+                    ),
+                )
         }
         server.dispatcher = dispatcher
         server.start()
@@ -78,6 +91,7 @@ class OidcLoginBindingHooksTest {
         application { routing { axiamOidcLogin(axiam(), redirectUri, store = store) } }
         val response = client.config { followRedirects = false }.get("/login")
         val state = Regex("state=([^&]+)").find(response.headers[HttpHeaders.Location]!!)!!.groupValues[1]
+        issuedNonce = Regex("nonce=([^&]+)").find(response.headers[HttpHeaders.Location]!!)!!.groupValues[1]
         val value = response.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("$cookieName=") }
             .substringAfter("=").substringBefore(";")
         val stored = store.consume(state)!!
@@ -100,6 +114,7 @@ class OidcLoginBindingHooksTest {
         }
         val login = client.config { followRedirects = false }.get("/login")
         val state = Regex("state=([^&]+)").find(login.headers[HttpHeaders.Location]!!)!!.groupValues[1]
+        issuedNonce = Regex("nonce=([^&]+)").find(login.headers[HttpHeaders.Location]!!)!!.groupValues[1]
         val cookie = login.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("$cookieName=") }.substringBefore(";")
         val response = client.config { followRedirects = false }.get("/callback?state=$state&code=c") {
             header(HttpHeaders.Cookie, cookie)
@@ -123,6 +138,7 @@ class OidcLoginBindingHooksTest {
         }
         val login = client.config { followRedirects = false }.get("/login")
         val state = Regex("state=([^&]+)").find(login.headers[HttpHeaders.Location]!!)!!.groupValues[1]
+        issuedNonce = Regex("nonce=([^&]+)").find(login.headers[HttpHeaders.Location]!!)!!.groupValues[1]
         val cookie = login.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("$cookieName=") }.substringBefore(";")
         client.get("/callback?state=$state&code=c") { header(HttpHeaders.Cookie, cookie) }
         assertEquals(listOf("plain", "call"), order)
@@ -217,6 +233,7 @@ class OidcLoginBindingHooksTest {
     private suspend fun beginLogin(client: io.ktor.client.HttpClient): Pair<String, String> {
         val login = client.config { followRedirects = false }.get("/login?return_to=${java.net.URLEncoder.encode("/a b/café", "UTF-8")}")
         val state = Regex("state=([^&]+)").find(login.headers[HttpHeaders.Location]!!)!!.groupValues[1]
+        issuedNonce = Regex("nonce=([^&]+)").find(login.headers[HttpHeaders.Location]!!)!!.groupValues[1]
         val cookie = login.headers.getAll(HttpHeaders.SetCookie)!!.first { it.startsWith("$cookieName=") }.substringBefore(";")
         return cookie to state
     }
