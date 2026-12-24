@@ -615,8 +615,10 @@ tokens rather than holding it.
 finish, the MFA-setup and WebAuthn-setup completions, a plain WebAuthn authentication, and an
 SSO/federation completion each release an adopted device token on their own success — so, for
 example, calling `login()` after `authenticateDevice()` puts the client back on the login's cookie
-session, and the device bearer stops riding. `logout()` ends it at the server with the device
-token and releases it. `refresh()` does **not**:
+session, and the device bearer stops riding. `logout()` ends only a session that this client's own
+sign-in created: a device token names none, so `logout()` discards it, sends nothing and succeeds.
+An application that holds a refresh token from CIBA or the device grant ends that grant with
+`revoke(...)`. `refresh()` does **not**:
 a device credential has no refresh token, so nothing about `refresh()` touches it either way.
 
 **A later `401` on the device token is never refreshed.** §6.1 rule 6 gives it no refresh token to

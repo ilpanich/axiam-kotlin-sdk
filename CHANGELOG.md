@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- `logout()` after `authenticateDevice()` sends nothing and succeeds: it discards the device token,
+  which names no session at the server. Before, it threw "no active session".
 - A sign-in that sets no access cookie now throws `AuthError`; before, it returned success and left
   the client without a session. Check that no proxy strips `Set-Cookie`.
 - A sign-in that completes after a later-started one has signed in now throws `AuthError`.
@@ -52,8 +54,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first send of a call is bound to the session it was asked in, not only its retries.
 - The tenant remembered for `opaqueEnrollmentForSelf` ends with its session.
 - A decision stored in the memo while `logout()` begins no longer survives it (contract 17.1).
-- `logout()` after `authenticateDevice()` now ends the session at the server with the device token
-  (contract 6.1 rule 11); before, it threw "no active session" and sent nothing.
 - A code exchange answered without the ID token it asked for (a nonce is expected, or the scope
   contains `openid`) is refused and its tokens are dropped. A refresh is not affected.
 - No request that changes state or spends a single-use credential is sent a second time by the HTTP

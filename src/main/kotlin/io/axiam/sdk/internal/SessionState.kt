@@ -265,13 +265,17 @@ class SessionState(
     }
 
     /** Takes the current session's credentials with it and signs the client out. */
-    internal fun depart(): Departure = synchronized(commitLock) {
+    internal fun depart(): Departure? = synchronized(commitLock) {
+        // §6.1 rule 11: a device-certificate token names no session at the server, so there is
+        // nothing to send: the token is discarded here and that is the whole logout.
+        if (deviceToken() != null) {
+            signOut()
+            return@synchronized null
+        }
         val current = cachedAccessToken()
-        // §6.1 rule 11: a device token is what its own logout authenticates with.
-        val device = deviceToken()
-        val access = device ?: refreshableAccessToken()
+        val access = refreshableAccessToken()
         val claims = access?.let { decodeUnverifiedClaims(it) }
-        val usable = device != null || current != null &&
+        val usable = current != null &&
             (claims == null || claims.exp <= 0 || claims.exp * 1000L > System.currentTimeMillis())
         val jar = okhttp3.JavaNetCookieJar(cookieManager)
         val departure = Departure(

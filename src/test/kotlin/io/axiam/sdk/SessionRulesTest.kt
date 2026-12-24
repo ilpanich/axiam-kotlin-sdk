@@ -425,19 +425,19 @@ class SessionRulesTest {
     // ---- a device token's logout (contract 6.1 rule 11) ----
 
     @Test
-    fun logoutAfterADeviceSignInEndsItAtTheServerWithTheDeviceToken() {
+    fun logoutOfADeviceTokenSendsNothingAndSucceeds() {
         client.close()
         client = builder()
             .clientCertificate(identity.certificatePem().toByteArray(), identity.privateKeyPkcs8Pem().toByteArray())
             .build()
         run { client.authenticateDevice() }
+        server.requests.clear()
 
         run { client.logout() }
 
-        assertEquals(1, server.count(LOGOUT))
-        assertTrue(server.last(LOGOUT).getHeader("Authorization")!!.startsWith("Bearer "))
-        assertEquals(0, server.count(REFRESH))
+        assertEquals(0, server.requests.size)
         assertTrue(failure { client.management().users().listAll() } is AuthError)
+        assertEquals(0, server.requests.size, "the token was not discarded")
     }
 
     // ---- a 200 without a session (contract 9, rule l) ----

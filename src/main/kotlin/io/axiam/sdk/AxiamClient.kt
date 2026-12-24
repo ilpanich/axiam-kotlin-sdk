@@ -1000,7 +1000,7 @@ class AxiamClient private constructor(
         // on this session is not refused (or wrongly allowed) on someone else's login.
         principalReachGate = null
         // A logout the caller cancels half way would leave the session alive at the server.
-        withContext(NonCancellable) { endAtServer(departure) }
+        withContext(NonCancellable) { if (departure != null) endAtServer(departure) }
     }
 
     /**
