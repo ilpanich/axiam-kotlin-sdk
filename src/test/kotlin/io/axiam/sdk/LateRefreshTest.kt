@@ -87,6 +87,6 @@ class LateRefreshTest {
 
     @Test
     fun `refresh in flight, then close`() = overtakenBy({ it.close() }) { client, _ ->
-        assertEquals(TestSupport.TENANT_UUID, client.resolvedTenantId())
+        assertNull(client.resolvedTenantId())
     }
 }

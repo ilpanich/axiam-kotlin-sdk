@@ -280,6 +280,7 @@ class AxiamClient private constructor(
                 val tenantId = b.tenantId
                 val cookieManager = CookieManager(null, CookiePolicy.ACCEPT_ALL)
                 val session = SessionState(cookieManager, baseUrl, tenantId, b.orgSlug, b.orgId)
+                session.presentsClientCertificate = b.clientCertPem != null
 
                 val tls = TlsFactory.build(b.customCaPem, b.clientCertPem, b.clientKeyPem)
                 // §6 / §6.1: the JWKS fetch trusts the same CAs; the client identity goes only to the base URL's origin.
@@ -967,7 +968,7 @@ class AxiamClient private constructor(
     suspend fun refresh() {
         ensureOpen()
         decisionMemo.clear() // not onCredentialChange(): a refresh renews the same session
-        val observed = session.cachedAccessToken()
+        val observed = session.refreshableAccessToken()
             ?: throw AuthError("no access token to refresh — call login() first")
         refreshGuard.refreshIfNeeded(observed) { session.doHttpRefresh(actingTenant) }
     }
@@ -976,6 +977,17 @@ class AxiamClient private constructor(
     suspend fun logout() {
         ensureOpen()
         onCredentialChange()
+        try {
+            sendLogout()
+        } finally {
+            session.signOut() // §9 rule 9: whatever the server answered
+            // §5.2 rule 1: forgets the previous principal's reach, so the next principal to sign in
+            // on this session is not refused (or wrongly allowed) on someone else's login.
+            principalReachGate = null
+        }
+    }
+
+    private suspend fun sendLogout() {
         val access = session.cachedAccessToken()
             ?: throw AuthError("no active session to log out")
         val claims = SessionState.decodeUnverifiedClaims(access)
@@ -987,11 +999,6 @@ class AxiamClient private constructor(
             if (response.code >= 300) {
                 throw ErrorMapper.fromHttpStatus(response.code, "logout failed", response)
             }
-            session.clear()
-            // §5.2 rule 1: forgets the previous principal's reach, so the
-            // next principal to sign in on this session is not refused (or
-            // wrongly allowed) on the strength of someone else's login.
-            principalReachGate = null
         }
     }
 
@@ -2142,7 +2149,7 @@ class AxiamClient private constructor(
      */
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        session.beginNewSession() // §9 rule 8: a refresh still in flight restores nothing
+        session.signOut() // §9 rules 8 and 9: nothing is kept, and nothing in flight restores it
         decisionMemo.clear()
         httpClient.dispatcher.executorService.shutdown()
         httpClient.connectionPool.evictAll()
@@ -3026,16 +3033,23 @@ class AxiamClient private constructor(
      * (§9.3).
      */
     private suspend fun postWithRefresh(path: String, body: JsonObject): Response {
+        // §9 rule 8: the session this request belongs to, read before it is sent.
+        val sentUnder = session.sessionGeneration()
         val first = postJson(path, body)
         // §6.1 rule 8: a device token has no refresh token, so a 401 on it is
         // surfaced as-is (AuthError, via the caller's own error mapping) —
         // never a refresh attempt, even if a stale cookie session happens to
         // still be sitting in the jar underneath.
         if (first.code == 401 && !SessionState.isRefreshPath(path) && session.deviceToken() == null) {
-            val observed = session.cachedAccessToken()
-            if (observed != null) {
+            val observed = session.refreshableAccessToken()
+            // A login, logout or close since the send: no refresh, no replay.
+            if (observed != null && session.sessionGeneration() == sentUnder) {
                 first.close()
                 refreshGuard.refreshIfNeeded(observed) { session.doHttpRefresh(actingTenant) }
+                // Compared again after any wait for the refresh, immediately before the replay.
+                if (session.sessionGeneration() != sentUnder) {
+                    throw AuthError("the session changed while the call was in flight; it is not repeated")
+                }
                 return postJson(path, body)
             }
         }

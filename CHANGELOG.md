@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A request belongs to the session it was sent under: a `401` handled after a login, logout or close is neither refreshed nor replayed (contract 9 rule 8).
+- `logout()` and `close()` clear every cookie at every path, the CSRF token and any adopted token, whatever the server answers; afterwards an authenticated call fails with `AuthError` before it is sent (contract 9 rule 9).
+- Automatic refresh still works once the access cookie has expired out of the cookie jar.
 - A replay entry outlasts the window it guards (a reactor nonce is still known at the last instant its message is accepted; a DPoP `jti` is kept 5 s beyond its `iat` window), and a settled refresh result is handed only to a caller that still holds the token it replaced (contract 9 rule 6(d)).
 - An ID token without a non-empty string `sub` is refused (it used to yield an empty `sub`). In a
   logout token a `sub` or `sid` that is present must be a non-empty string.

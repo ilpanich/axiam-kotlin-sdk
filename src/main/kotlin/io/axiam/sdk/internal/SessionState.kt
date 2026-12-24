@@ -147,6 +147,15 @@ class SessionState(
     private val commitLock = Any()
     private var generation = 0L
 
+    // §9 rule 9: the last access token seen in the jar, for a refresh after the cookie expired.
+    @Volatile private var lastAccess: Pair<Long, String>? = null
+
+    // Set by logout and close, until a credential arrives.
+    @Volatile private var signedOut = false
+
+    /** Whether this client authenticates its connections with a client certificate. */
+    @Volatile internal var presentsClientCertificate = false
+
     /** One refresh call: the session it was started for. */
     private class RefreshAttempt(val generation: Long)
 
@@ -188,7 +197,38 @@ class SessionState(
     fun setCsrfToken(token: String) = csrf.set(token)
 
     /** Live `axiam_access` cookie value, or `null`. Never blocks. */
-    fun cachedAccessToken(): String? = cookieValue(ACCESS_COOKIE)
+    fun cachedAccessToken(): String? {
+        val seenUnder = sessionGeneration()
+        val cookie = cookieValue(ACCESS_COOKIE) ?: return null
+        signedOut = false
+        lastAccess = seenUnder to cookie
+        return cookie
+    }
+
+    /**
+     * The access token a refresh starts from: the current one, or, when its cookie has expired out
+     * of the jar (its `Max-Age` is the token's lifetime), the last one seen in this session.
+     * `null` when this session never held one, or was replaced, logged out or closed.
+     */
+    fun refreshableAccessToken(): String? =
+        cachedAccessToken() ?: lastAccess?.takeIf { it.first == sessionGeneration() }?.second
+
+    /**
+     * Forgets every credential of this session (CONTRACT.md §9 rule 9): the cookies at every path,
+     * the CSRF token and an adopted device token. Called by logout, whatever the server answered,
+     * and by close.
+     */
+    fun signOut() {
+        clear()
+        // A client that never held a session has nothing to be signed out of.
+        if (lastAccess != null || cookieManager.cookieStore.cookies.isNotEmpty()) signedOut = true
+        cookieManager.cookieStore.removeAll()
+        lastAccess = null
+    }
+
+    /** Whether a logout or close left this session with no credential of its own to send. */
+    fun isSignedOut(): Boolean =
+        !presentsClientCertificate && deviceToken() == null && cachedAccessToken() == null && signedOut
 
     /**
      * Unverified `exp`-claim near-expiry hint (no network round trip). `false`
@@ -237,7 +277,7 @@ class SessionState(
      */
     suspend fun doHttpRefresh(actingTenant: UUID? = null): TokenPair = withContext(Dispatchers.IO) {
         val attempt = RefreshAttempt(sessionGeneration())
-        val observed = cachedAccessToken()
+        val observed = refreshableAccessToken()
             ?: throw AuthError("no access token to refresh — call login() first")
         val observedClaims = decodeUnverifiedClaims(observed)
         if (observedClaims?.tenantId == null) {
@@ -310,7 +350,7 @@ class SessionState(
      */
     fun resolvedOrgId(): UUID? {
         configuredOrgId?.let { return it }
-        val claims = cachedAccessToken()?.let { decodeUnverifiedClaims(it) } ?: return null
+        val claims = refreshableAccessToken()?.let { decodeUnverifiedClaims(it) } ?: return null
         return resolveOrgId(claims)
     }
 
@@ -323,7 +363,7 @@ class SessionState(
      * wire call the caller did not ask for.
      */
     fun resolvedTenantId(): UUID? {
-        val raw = cachedAccessToken()?.let { decodeUnverifiedClaims(it) }?.tenantId ?: return null
+        val raw = refreshableAccessToken()?.let { decodeUnverifiedClaims(it) }?.tenantId ?: return null
         return try {
             UUID.fromString(raw)
         } catch (_: IllegalArgumentException) {

@@ -1,5 +1,6 @@
 package io.axiam.sdk.internal
 
+import io.axiam.sdk.errors.AuthError
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -50,6 +51,13 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
         val oauth2 = session.isOauth2Request(original.url)
         val credentialFree = oauth2 || original.header(NO_SESSION_CREDENTIALS_HEADER) != null
 
+        // §9 rule 9: after logout or close an authenticated call fails here, with no wire call.
+        if (sameHost && !credentialFree && original.header("Authorization") == null &&
+            needsSession(original.url.encodedPath) && session.isSignedOut()
+        ) {
+            throw AuthError("no active session: logged out or closed — call login() again")
+        }
+
         val builder = original.newBuilder()
         // Mark so the network interceptor also drops the jar's cookies.
         if (oauth2) builder.header(NO_SESSION_CREDENTIALS_HEADER, "1")
@@ -84,7 +92,21 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
         return response
     }
 
+    /** Whether [path] is an operation that acts for the signed-in caller. */
+    private fun needsSession(path: String): Boolean {
+        val at = path.indexOf("/api/v1/")
+        if (at < 0) return false
+        val operation = path.substring(at + "/api/v1/".length)
+        if (!operation.startsWith("auth/")) return true
+        return operation in SESSION_AUTH_OPERATIONS ||
+            operation.startsWith("auth/webauthn/register/") ||
+            operation.startsWith("auth/webauthn/credentials")
+    }
+
     companion object {
+        private val SESSION_AUTH_OPERATIONS =
+            setOf("auth/logout", "auth/me", "auth/mfa/enroll", "auth/mfa/confirm")
+
         private val STATE_CHANGING = setOf("POST", "PUT", "PATCH", "DELETE")
 
         /**
