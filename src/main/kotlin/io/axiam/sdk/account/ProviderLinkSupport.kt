@@ -6,6 +6,7 @@ import io.axiam.sdk.errors.ConflictError
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.NotFoundError
+import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.SessionState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -154,7 +155,11 @@ internal class ProviderLinkSupport(
             val builder = Request.Builder().url(baseUrl + path)
             actingTenant?.let { builder.header(io.axiam.sdk.AxiamClient.ACTING_TENANT_HEADER, it.toString()) }
             val payload = body?.toString()?.toRequestBody(JSON_MEDIA)
-            builder.method(method, payload)
+            // §34.2 P11: a write is sent once, a bodiless DELETE included (as an empty body).
+            builder.method(
+                method,
+                if (method == "GET") payload else OneShotBody(payload ?: ByteArray(0).toRequestBody(null)),
+            )
             try {
                 http.newCall(builder.build()).execute()
             } catch (e: IOException) {

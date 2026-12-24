@@ -3186,7 +3186,9 @@ class AxiamClient private constructor(
      * exists anyway.
      */
     private suspend fun postJson(path: String, body: JsonObject, sent: SessionTag? = null): Response {
-        val payload = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
+        val json = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
+        // An authorization check changes nothing and is retried by §16; every other body is sent once.
+        val payload = if (path == CHECK_PATH || path == BATCH_CHECK_PATH) json else OneShotBody(json)
         val request = Request.Builder().url(baseUrl + path).actingTenantHeader().post(payload)
         sent?.let { request.tag(SessionTag::class.java, it) }
         return send(request.build())
@@ -3195,7 +3197,7 @@ class AxiamClient private constructor(
     /** A sign-in: its cookies are held in [signIn], and a total deadline bounds it. */
     private suspend fun postSignIn(path: String, body: JsonObject, signIn: SignIn): Response {
         val payload = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
-        val request = Request.Builder().url(baseUrl + path).actingTenantHeader().post(payload)
+        val request = Request.Builder().url(baseUrl + path).actingTenantHeader().post(OneShotBody(payload))
             .tag(SignIn::class.java, signIn)
         return send(request.build())
     }
@@ -3223,7 +3225,7 @@ class AxiamClient private constructor(
                 .url(baseUrl + path)
                 .header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
                 .actingTenantHeader()
-                .post(payload)
+                .post(OneShotBody(payload))
                 .build()
             try {
                 httpClient.newCall(request).execute()
@@ -3245,7 +3247,7 @@ class AxiamClient private constructor(
             .url(baseUrl + path)
             .header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
             .actingTenantHeader()
-            .post(ByteArray(0).toRequestBody(null))
+            .post(OneShotBody(ByteArray(0).toRequestBody(null)))
             .tag(SignIn::class.java, signIn)
             .build()
         return send(request)
@@ -3363,7 +3365,7 @@ class AxiamClient private constructor(
      */
     private suspend fun postRawJson(path: String, body: String, signIn: SignIn? = null): Response {
         val request = Request.Builder().url(baseUrl + path).actingTenantHeader()
-            .post(body.toRequestBody(JSON_MEDIA))
+            .post(OneShotBody(body.toRequestBody(JSON_MEDIA)))
         signIn?.let { request.tag(SignIn::class.java, it) }
         return send(request.build())
     }
@@ -3375,7 +3377,7 @@ class AxiamClient private constructor(
                 .url(baseUrl + path)
                 .header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
                 .actingTenantHeader()
-                .post(body.toRequestBody(JSON_MEDIA))
+                .post(OneShotBody(body.toRequestBody(JSON_MEDIA)))
                 .apply { signIn?.let { tag(SignIn::class.java, it) } }
                 .build()
             try {

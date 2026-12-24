@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- No request that changes state or spends a single-use credential is sent a second time by the HTTP
+  transport (contract 34.2 P11): every sign-in, code and grant exchange, device and CIBA poll,
+  account operation and write. A connection that fails before the request is written still falls
+  back to the next address, and reads behave as before. **Upgrade note:** where a pooled connection
+  drops after the request was written, the caller now gets `NetworkError` instead of a silent second
+  attempt; whether the server acted is unknown, so check before repeating a write. Those requests
+  also no longer follow a `307`/`308` redirect or repeat on `408`, or `503` with `Retry-After: 0`.
 - A management call answered `401` is refreshed once and replayed once, as the authorization
   checks already were (contract 9 rules 1 and 2). The replay belongs to the session of the first
   send, and a second `401` reaches the caller, as does the `401` itself when the refresh fails. A

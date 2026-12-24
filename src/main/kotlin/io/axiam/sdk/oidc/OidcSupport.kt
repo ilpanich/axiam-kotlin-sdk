@@ -796,7 +796,7 @@ internal class OidcSupport(
             preferredEndpoint(configuration, { it.introspection_endpoint }, configuration.introspection_endpoint)!!,
             params.tenantId,
         )
-        val json = postOAuth2Form(url, form, "introspect request failed")
+        val json = postOAuth2Form(url, form, "introspect request failed", read = true)
         return IntrospectionResult(
             active = json["active"]?.jsonPrimitive?.boolean ?: false,
             sub = json.strOrNull("sub"),
@@ -834,7 +834,7 @@ internal class OidcSupport(
             preferredEndpoint(configuration, { it.revocation_endpoint }, configuration.revocation_endpoint)!!,
             params.tenantId,
         )
-        val request = Request.Builder().url(url).post(form).build()
+        val request = Request.Builder().url(url).post(OneShotBody(form)).build()
         val response = executeOAuth2Post(request)
         response.use {
             if (!it.isSuccessful) throw mapOAuth2ErrorResponse(it, "revoke request failed")
@@ -1814,7 +1814,7 @@ internal class OidcSupport(
         )
         // One POST, no retry wrapper. See the rule-6 note above — this is the
         // §16 exception, and it is load-bearing rather than stylistic.
-        val request = Request.Builder().url(url).post(form).build()
+        val request = Request.Builder().url(url).post(OneShotBody(form)).build()
         val response = executeOAuth2Post(request)
         response.use {
             if (!it.isSuccessful) throw mapUmaGrantError(it, "uma ticket exchange request failed")
@@ -1950,7 +1950,10 @@ internal class OidcSupport(
         val request = Request.Builder()
             .url(baseUrl + path)
             .header("Authorization", "Bearer ${pat.expose()}")
-            .method(method, payload)
+            .method(
+                method,
+                if (method == "GET") payload else OneShotBody(payload ?: ByteArray(0).toRequestBody(null)),
+            )
             .build()
         return executeRequest(request)
     }
@@ -2119,12 +2122,14 @@ internal class OidcSupport(
         withoutSession: Boolean = false,
         devicePoll: Boolean = false,
         trace: PollTrace? = null,
+        // A read (introspection) changes nothing: the transport may still recover it.
+        read: Boolean = false,
     ): JsonObject {
         // [withoutSession]: the §14 device operations carry the CLIENT's credential
         // and nothing else — no session bearer, no cookie (contract 1.62, §14.6).
-        // A device poll's body is one-shot: OkHttp falls back to the next address but never replays a
-        // sent request, so §16 alone counts the attempts (cap 3 in total, C164-39, C164-44).
-        val builder = Request.Builder().url(url).post(if (devicePoll) OneShotBody(form) else form)
+        // Every grant is sent once: OkHttp falls back to the next address but never replays a sent
+        // request. A device poll is retried by §16 alone (cap 3 in total, C164-39, C164-44).
+        val builder = Request.Builder().url(url).post(if (read) form else OneShotBody(form))
         if (withoutSession) builder.header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
         val request = builder.build()
         val response = executeOAuth2Post(request, trace)
@@ -2137,7 +2142,7 @@ internal class OidcSupport(
 
     private suspend fun postJsonAbsolute(url: String, body: JsonObject, signIn: SignIn? = null): Response {
         val payload = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
-        val request = Request.Builder().url(url).post(payload)
+        val request = Request.Builder().url(url).post(OneShotBody(payload))
         signIn?.let { request.tag(SignIn::class.java, it) }
         return executeRequest(request.build())
     }
