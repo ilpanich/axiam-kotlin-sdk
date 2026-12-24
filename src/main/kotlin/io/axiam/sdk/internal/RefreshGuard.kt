@@ -28,6 +28,9 @@ class RefreshGuard(
 
     private val flight = SingleFlight<TokenPair>()
 
+    // The token the last successful refresh replaced.
+    @Volatile private var replaced: String? = null
+
     // The last successfully refreshed pair. @Volatile so a hot-path reader
     // (cachedAccessToken) sees the refreshing coroutine's write.
     @Volatile
@@ -76,8 +79,18 @@ class RefreshGuard(
         return flight.run(
             key = generation,
             // Someone already refreshed while we waited for the lock.
-            fastPath = { held()?.takeIf { it.access != observedAccessToken } },
-            beforePublish = { current = generation to it },
+            // §9 rule 6(d): a settled result is only for a caller that still holds the token it
+            // replaced. Anyone else refreshes anew.
+            fastPath = {
+                held()?.takeIf {
+                    observedAccessToken.isNotEmpty() && replaced == observedAccessToken &&
+                        it.access != observedAccessToken
+                }
+            },
+            beforePublish = {
+                replaced = observedAccessToken
+                current = generation to it
+            },
             block = doRefresh,
         )
     }

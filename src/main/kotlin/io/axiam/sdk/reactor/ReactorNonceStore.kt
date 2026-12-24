@@ -50,7 +50,7 @@ public class ReactorNonceStore(
         val expiry = now.plusMillis(ttl.inWholeMilliseconds)
         var replay = false
         seenUntil.compute(nonce) { _, existing ->
-            if (existing != null && existing.isAfter(now)) {
+            if (existing != null && !existing.isBefore(now)) {
                 replay = true
                 existing
             } else {
@@ -69,7 +69,7 @@ public class ReactorNonceStore(
         val overCapacity = seenUntil.size >= maxTrackedNonces
         val periodicDue = callCount.incrementAndGet() % PRUNE_EVERY_N_CALLS == 0L
         if (overCapacity || periodicDue) {
-            seenUntil.entries.removeIf { !it.value.isAfter(now) }
+            seenUntil.entries.removeIf { it.value.isBefore(now) }
         }
     }
 

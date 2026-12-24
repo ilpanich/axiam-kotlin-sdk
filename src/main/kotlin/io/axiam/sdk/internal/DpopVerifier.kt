@@ -53,6 +53,9 @@ import kotlin.math.abs
  */
 object DpopVerifier {
 
+    // The window's end is inclusive and judged by the request's clock: the entry outlasts it.
+    private val REPLAY_MARGIN: Duration = Duration.ofSeconds(5)
+
     /**
      * §21.7.2 check 7 — the `iat` acceptance window, applied in **both**
      * directions. RFC 9449 recommends a small window without fixing a number;
@@ -255,7 +258,7 @@ object DpopVerifier {
         // never going to verify.
         val jti = claims["jti"] as? String
         if (jti.isNullOrEmpty()) throw AuthError("DPoP proof is missing a non-empty jti")
-        if (!jtiStore.claim(jti, iat.plus(request.leeway))) {
+        if (!jtiStore.claim(jti, iat.plus(request.leeway).plus(REPLAY_MARGIN))) {
             throw AuthError("DPoP proof jti has already been used (replay)")
         }
 

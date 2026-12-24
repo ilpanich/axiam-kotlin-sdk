@@ -335,6 +335,17 @@ class DpopVerifierTest {
         )
     }
 
+    @Test
+    @DisplayName("a proof is remembered for as long as its iat is accepted")
+    fun replayAtTheEndOfTheWindowIsRefused() {
+        val key = newKey()
+        val iat = Instant.now().epochSecond - DpopVerifier.IAT_LEEWAY.seconds
+        val proof = sign(key, header(key.toPublicJWK()), claims(mapOf("iat" to iat)))
+        val atTheEdge = DpopRequest(method, uri, token, now = Instant.ofEpochSecond(iat).plus(DpopVerifier.IAT_LEEWAY))
+        DpopVerifier.verifyProof(proof, atTheEdge, store)
+        assertThrows(AuthError::class.java) { DpopVerifier.verifyProof(proof, atTheEdge, store) }
+    }
+
     /**
      * Both directions. A proof from the future is as suspect as a stale one: it
      * is how a one-sided skew allowance becomes a long-lived proof.

@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A replay entry outlasts the window it guards (a reactor nonce is still known at the last instant its message is accepted; a DPoP `jti` is kept 5 s beyond its `iat` window), and a settled refresh result is handed only to a caller that still holds the token it replaced (contract 9 rule 6(d)).
 - An ID token without a non-empty string `sub` is refused (it used to yield an empty `sub`). In a
   logout token a `sub` or `sid` that is present must be a non-empty string.
 - Every judged `exp`, `nbf` and `iat` (access, ID, logout, SET, DPoP, permission entry) must be a
