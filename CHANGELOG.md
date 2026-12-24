@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Manifest `plan` and `apply` refuse, before writing anything, a resource for which the server holds
+  two resources of that name under that parent; before, the first one listed was taken (§27.6 rule 2).
+  **Upgrade:** rename or remove the duplicate.
 - A request belongs to the session it was sent under: a `401` handled after a login, logout or close is neither refreshed nor replayed (contract 9 rule 8).
 - `logout()` and `close()` clear every cookie at every path, the CSRF token and any adopted token, whatever the server answers; afterwards an authenticated call fails with `AuthError` before it is sent (contract 9 rule 9).
 - Automatic refresh still works once the access cookie has expired out of the cookie jar.

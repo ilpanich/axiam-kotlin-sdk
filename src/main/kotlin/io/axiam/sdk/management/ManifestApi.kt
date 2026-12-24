@@ -320,9 +320,19 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             val parentId = spec.parent?.let { res.resources[it] }
             // A child whose parent is itself pending cannot already exist, so
             // matching it against a root of the same name would be wrong.
-            val existing = if (parentPending) null else snap.resources.firstOrNull {
+            val matches = if (parentPending) emptyList() else snap.resources.filter {
                 it.name == spec.name && it.parentId == parentId
             }
+            if (matches.size > 1) {
+                // §27.6 rule 2: the identity is the name within the parent; picking one of two
+                // would change, or bind a role on, a resource the manifest may not mean.
+                throw NetworkError(
+                    "manifest resource '$key' matches ${matches.size} resources named '${spec.name}' " +
+                        "under the same parent: ${matches.map { it.id.toString() }.sorted()}; " +
+                        "rename or remove all but one",
+                )
+            }
+            val existing = matches.firstOrNull()
             val summary = "resource '${spec.name}' (${spec.resourceType})"
             if (existing != null) {
                 res.resources[key] = existing.id
