@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Post-quantum key exchange (PQ-1, §6.2 rule 7): REST and AMQP list `SecP256r1MLKEM768` and
+  `SecP384r1MLKEM1024` after `X25519MLKEM768` on a JDK whose JSSE has them (none of 17, 21 or 25.0.5),
+  and never offer a pure ML-KEM group. `preferStrongestKex` is not offered (see the README).
+
 ### Security
 
 - **Breaking.** A guard states its audience (H-059). `install(AxiamAuthentication)` and

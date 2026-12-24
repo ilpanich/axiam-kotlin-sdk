@@ -529,9 +529,18 @@ val pq = client.postQuantumKexAvailable()   // PostQuantumKexAvailability(rest =
 
 There is no gRPC transport in this SDK, so there is no `grpc` answer.
 
+**Further hybrid groups (§6.2 rule 7, contract 1.75 draft).** Behind `X25519MLKEM768` the SDK lists
+`SecP256r1MLKEM768` and `SecP384r1MLKEM1024`, for a peer limited to the NIST curves, on REST and AMQP wherever the
+running JDK's JSSE has them. JDK 17, 21 and 25.0.5 have neither, so this is not verified against a real JDK that
+does, including which key shares that JDK sends. The pure ML-KEM groups are never offered. This is no claim of FIPS
+compliance.
+
+**`preferStrongestKex` is not offered (rule 8).** No JDK this SDK is built and tested on has `SecP384r1MLKEM1024`,
+so the setting would change nothing on them and could not be tested against a handshake.
+
 **How it is configured.** The JDK has no per-context named-group setting, only a per-connection one and the
 process-wide `jdk.tls.namedGroups` property, which §6.2 rule 3 forbids an SDK to touch. The SDK therefore hands out
-its own `SSLContext` through a thin wrapper that, on every socket and SSL engine it creates, moves `X25519MLKEM768`
+its own `SSLContext` through a thin wrapper that, on every socket and SSL engine it creates, moves the hybrid groups
 to the front of that connection's group list. The rest of the list is the JDK's own default order (x25519,
 secp256r1, secp384r1, … on a stock JDK), so X25519 and P-256 stay offered as fallbacks. Recent JDKs already put the
 group first by default; the explicit setting makes it first regardless, including where an operator's

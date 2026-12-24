@@ -1,8 +1,10 @@
 // Test-only TLS 1.3 server for PostQuantumKexTest (CONTRACT.md §6.2 required tests).
 //
-// It accepts exactly ONE key-exchange group — X25519MLKEM768 ("hybrid") or X25519
-// ("x25519") — so a handshake with it proves which group the client offered. Built
-// and started by the test itself; needs Go >= 1.24 (tls.X25519MLKEM768).
+// It accepts exactly ONE key-exchange group — X25519MLKEM768 ("hybrid"), X25519
+// ("x25519") or SecP256r1MLKEM768 ("p256hybrid") — so a handshake with it proves which group the client offered. Built
+// and started by the test itself; needs Go >= 1.24 (tls.X25519MLKEM768). Accepting
+// SecP256r1MLKEM768 takes Go >= 1.26 with GODEBUG=tlssecpmlkem=1 (set by the test);
+// an older Go fails every handshake in that mode.
 //
 // The certificate is a self-signed ECDSA P-256 CA generated in memory at start-up.
 // Only the certificate is written out (to the -cert path, for the client's customCa);
@@ -52,7 +54,7 @@ func say(line string) {
 }
 
 func main() {
-	group := flag.String("group", "hybrid", "hybrid | x25519")
+	group := flag.String("group", "hybrid", "hybrid | x25519 | p256hybrid")
 	certPath := flag.String("cert", "", "where to write the PEM certificate")
 	flag.Parse()
 
@@ -62,6 +64,8 @@ func main() {
 		curve = tls.X25519MLKEM768
 	case "x25519":
 		curve = tls.X25519
+	case "p256hybrid":
+		curve = tls.CurveID(0x11EB) // tls.SecP256r1MLKEM768, named from Go 1.26
 	default:
 		fmt.Fprintln(os.Stderr, "unknown -group", *group)
 		os.Exit(2)

@@ -8,6 +8,7 @@ import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.io.BufferedReader
@@ -98,6 +99,74 @@ class PostQuantumKexTest {
         server.use {
             amqpConnect(server)
             assertEquals(true, server.nextHandshake())
+        }
+    }
+
+    // ---- Contract 1.75, §6.2 rule 7: the further hybrid groups -----------------------------------
+
+    @Test
+    fun `the further hybrid groups follow X25519MLKEM768 and pure ML-KEM is dropped`() {
+        val access = FakeAccess(
+            supported = arrayOf(
+                "x25519", "MLKEM768", "secp256r1", "SecP384r1MLKEM1024",
+                "X25519MLKEM768", "secp384r1", "SecP256r1MLKEM768", "secp521r1",
+            ),
+        )
+        val inner = SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) }
+        PostQuantumTls.wrap(inner, access).createSSLEngine()
+        assertEquals(
+            listOf("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "x25519", "secp256r1", "secp384r1", "secp521r1"),
+            access.lastSet(),
+        )
+    }
+
+    @Test
+    fun `the ClientHello of REST and AMQP lists the hybrid groups the runtime has, in order, and no pure ML-KEM`() {
+        val context = SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) }
+        val supported = NamedGroupsAccess.RUNTIME?.get(context.supportedSSLParameters).orEmpty()
+        val hybrids = if (PostQuantumTls.runtimeSupports(context)) {
+            listOf("X25519MLKEM768" to 0x11EC, "SecP256r1MLKEM768" to 0x11EB, "SecP384r1MLKEM1024" to 0x11ED)
+                .filter { (name, _) -> name in supported }
+                .map { it.second }
+        } else {
+            emptyList()
+        }
+        ClientHelloCapture().use { capture ->
+            AxiamClient.builder(capture.url, TestSupport.TENANT_ID).customCa(capture.caPem).build().use { client ->
+                assertThrows(IOException::class.java) { restGet(client, capture.url) }
+            }
+            val rest = capture.nextGroups()
+            amqpConnect(capture)
+            for (groups in listOf(rest, capture.nextGroups())) {
+                assertEquals(hybrids, groups.take(hybrids.size))
+                assertTrue(0x001D in groups, "x25519 is not offered: $groups")
+                assertTrue(groups.none { it in 0x0200..0x0202 }, "pure ML-KEM offered: $groups")
+            }
+        }
+    }
+
+    @Test
+    fun `REST - a SecP256r1MLKEM768-only server handshakes exactly when the runtime has the group`() {
+        val server = startServer(Group.P256_HYBRID)
+        server.use {
+            AxiamClient.builder(server.url, TestSupport.TENANT_ID).customCa(server.caPem).build().use { client ->
+                if (runtimeHas(Group.P256_HYBRID)) {
+                    assertEquals("ok", restGet(client, server.url))
+                    assertEquals(true, server.nextHandshake())
+                } else {
+                    assertThrows(IOException::class.java) { restGet(client, server.url) }
+                    assertEquals(false, server.nextHandshake())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `AMQP - a SecP256r1MLKEM768-only broker handshakes exactly when the runtime has the group`() {
+        val server = startServer(Group.P256_HYBRID)
+        server.use {
+            amqpConnect(server)
+            assertEquals(runtimeHas(Group.P256_HYBRID), server.nextHandshake())
         }
     }
 
@@ -267,6 +336,69 @@ class PostQuantumKexTest {
     private enum class Group(val goName: String, val jsseName: String) {
         HYBRID("hybrid", PostQuantumTls.HYBRID_GROUP),
         X25519("x25519", "x25519"),
+        P256_HYBRID("p256hybrid", "SecP256r1MLKEM768"),
+    }
+
+    private fun runtimeHas(group: Group): Boolean {
+        val context = SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) }
+        return NamedGroupsAccess.RUNTIME?.get(context.supportedSSLParameters).orEmpty()
+            .any { it.equals(group.jsseName, ignoreCase = true) }
+    }
+
+    /** Records the `supported_groups` (extension 10) of each ClientHello, then hangs up. */
+    private class ClientHelloCapture : TestServer {
+        private val socket = java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
+        private val hellos = LinkedBlockingQueue<List<Int>>()
+        override val port: Int get() = socket.localPort
+        override val url: String get() = "https://127.0.0.1:$port/"
+        override val caPem: ByteArray =
+            HeldCertificate.Builder().certificateAuthority(0).build().certificatePem().toByteArray()
+
+        init {
+            thread(isDaemon = true) {
+                while (!socket.isClosed) {
+                    runCatching {
+                        socket.accept().use { hellos.put(supportedGroups(java.io.DataInputStream(it.getInputStream()))) }
+                    }
+                }
+            }
+        }
+
+        fun nextGroups(): List<Int> = hellos.poll(10, TimeUnit.SECONDS) ?: error("no ClientHello")
+
+        override fun nextHandshake(): Boolean? = null
+
+        override fun close() = socket.close()
+
+        private fun supportedGroups(input: java.io.DataInputStream): List<Int> {
+            // A ClientHello carrying a hybrid key share can span several records.
+            val message = java.io.ByteArrayOutputStream()
+            fun complete(): Boolean {
+                val b = message.toByteArray()
+                return b.size >= 4 &&
+                    b.size - 4 >= ((b[1].toInt() and 0xff shl 16) or (b[2].toInt() and 0xff shl 8) or (b[3].toInt() and 0xff))
+            }
+            while (!complete()) {
+                input.skipNBytes(3) // content type, legacy version
+                message.write(input.readNBytes(input.readUnsignedShort()))
+            }
+            val hello = java.nio.ByteBuffer.wrap(message.toByteArray())
+            fun skip(length: Int) = hello.position(hello.position() + length)
+            fun u8() = hello.get().toInt() and 0xff
+            fun u16() = hello.getShort().toInt() and 0xffff
+            skip(4 + 2 + 32) // handshake header, legacy version, random
+            skip(u8()) // session id
+            skip(u16()) // cipher suites
+            skip(u8()) // compression methods
+            u16() // extensions length
+            while (hello.hasRemaining()) {
+                val type = u16()
+                val length = u16()
+                if (type == 10) return List(u16() / 2) { u16() }
+                skip(length)
+            }
+            return emptyList()
+        }
     }
 
     /** A local single-group TLS 1.3 server. */
@@ -361,6 +493,7 @@ class PostQuantumKexTest {
                 val cert = Files.createTempFile("axiam-pq-ca", ".pem").toFile()
                 val process = ProcessBuilder(bin.path, "-group", group.goName, "-cert", cert.path)
                     .redirectError(ProcessBuilder.Redirect.INHERIT)
+                    .apply { environment()["GODEBUG"] = "tlssecpmlkem=1" }
                     .start()
                 return GoServer(process, cert)
             }
