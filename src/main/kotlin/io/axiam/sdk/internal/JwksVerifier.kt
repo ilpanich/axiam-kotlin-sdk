@@ -24,6 +24,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
+import kotlin.math.abs
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -175,6 +176,8 @@ class JwksVerifier private constructor(
      *   whatever its value (`null` included) and whatever `typ` says. It is
      *   read from the verified payload itself, not from a claims model that
      *   would drop an unknown or null member.
+     * - rule 13 `sub`: a non-empty JSON string, read from the verified payload
+     *   itself for the same reason.
      * - rule 12 `kid`: REQUIRED — enforced by key selection, which has no
      *   "the only key in the set" fallback.
      *
@@ -214,6 +217,10 @@ class JwksVerifier private constructor(
         }
         if (payload != null && payload.containsKey("purpose")) {
             throw AuthError("token carries a purpose claim: only an access token is accepted here (CONTRACT.md §10.1 rule 11)")
+        }
+        // Rule 13. The claims model would render a numeric `sub` as text.
+        if ((payload?.get("sub") as? String).isNullOrEmpty()) {
+            throw AuthError("token sub is missing or not a non-empty string (CONTRACT.md §10.1 rule 13)")
         }
     }
 
@@ -259,6 +266,7 @@ class JwksVerifier private constructor(
         if (!valid) {
             throw AuthError("invalid token signature")
         }
+        assertTimeClaimsInRange(jwt)
         return jwt
     }
 
@@ -328,10 +336,26 @@ class JwksVerifier private constructor(
         if (!valid) {
             throw idTokenError("invalid_signature", "invalid token signature")
         }
+        assertTimeClaimsInRange(jwt)
         return try {
             jwt.jwtClaimsSet
         } catch (e: Exception) {
             throw idTokenError("invalid_signature", "malformed claims: ${e.message}")
+        }
+    }
+
+    /**
+     * Refuses an `exp`, `nbf` or `iat` too large to hold in milliseconds: the
+     * claims model multiplies it into a [java.util.Date], where it wraps, so a
+     * far-future `nbf` would read as past.
+     */
+    private fun assertTimeClaimsInRange(jwt: SignedJWT) {
+        val payload = jwt.payload.toJSONObject() ?: return
+        for (name in listOf("exp", "nbf", "iat")) {
+            val seconds = payload[name] as? Number ?: continue
+            if (!(abs(seconds.toDouble()) <= MAX_EPOCH_SECONDS)) {
+                throw AuthError("token $name is out of range")
+            }
         }
     }
 
@@ -686,11 +710,14 @@ class JwksVerifier private constructor(
         /** The stale-if-error bound beyond the TTL: held keys verify until TTL + 300 s after the last successful fetch. */
         private const val MAX_STALE_NANOS: Long = 300_000_000_000L
 
+        /** The largest NumericDate that survives the conversion to milliseconds. */
+        internal const val MAX_EPOCH_SECONDS: Long = Long.MAX_VALUE / 1000
+
         /** CONTRACT.md §10.1 rule 10 — the `typ` an access token carries (RFC 9068 §2.1), lower-cased. */
         private const val ACCESS_TOKEN_TYP = "at+jwt"
 
         /**
-         * CONTRACT.md §10.1 rules 2-7 — the **minimum local-verification set**,
+         * CONTRACT.md §10.1 rules 2-7 and 13 — the **minimum local-verification set**,
          * applied to an already-signature-verified [claims] set (rule 1 lives
          * in [verifySignatureOnlyUnchecked]). Together those two calls are the
          * whole guard; neither is sufficient alone.
@@ -710,6 +737,7 @@ class JwksVerifier private constructor(
          * - rule 5 `iss` — checked only when [expectedIssuer] is configured.
          * - rule 6 `aud` — checked only when [expectedAudience] is configured.
          * - rule 7 — both time comparisons allow [CLOCK_SKEW_SECONDS].
+         * - rule 13 `sub` — REQUIRED and non-empty.
          *
          * @param nowEpochSec current time in epoch seconds — injectable so a
          *   test can pin it.
@@ -736,6 +764,11 @@ class JwksVerifier private constructor(
 
             // Rule 4 — tenant binding.
             assertTenant(claims, configuredTenantId)
+
+            // Rule 13 — a token that names nobody authenticates nobody.
+            if (claims.subject.isNullOrEmpty()) {
+                throw AuthError("token has no subject (sub) claim")
+            }
 
             // Rule 5 — issuer, only when the SDK was configured with one.
             if (expectedIssuer != null) {

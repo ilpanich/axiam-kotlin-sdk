@@ -58,6 +58,9 @@ object AxiamWebhooks {
      * @param eventHeader the `X-Axiam-Event` header value. Accepted and ignored:
      *   the MAC does not cover it, so anyone who holds one signed delivery can
      *   relabel it. [WebhookEvent.eventType] is read from the signed body.
+     * An empty [secret] is refused with [WebhookVerifyError.SignatureMismatch]
+     * (CONTRACT.md §13.3 rule 8).
+     *
      * @param deliveryHeader optional `X-Axiam-Delivery` header value, echoed
      *   back on [WebhookEvent.deliveryId] on success — not covered by the
      *   MAC. Callers should dedup retried deliveries on this id (CONTRACT.md
@@ -87,6 +90,11 @@ object AxiamWebhooks {
         // latter is covered by the MAC. When both are supplied they MUST agree.
         if (timestampHeader != null && timestampHeader.trim() != timestamp.toString()) {
             return WebhookVerifyResult.Failure(WebhookVerifyError.MalformedHeader)
+        }
+
+        // §13.3 rule 8: no signature can prove anything under an empty secret.
+        if (secret.expose().isEmpty()) {
+            return WebhookVerifyResult.Failure(WebhookVerifyError.SignatureMismatch)
         }
 
         // §13.3 rule 4: recompute the MAC and compare EVERY supplied `v1`

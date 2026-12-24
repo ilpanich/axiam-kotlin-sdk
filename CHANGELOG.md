@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still accepted and ignored. **Upgrade note:** AXIAM's current user event bodies carry no `event`
   field, so a receiver that routes on `eventType` gets `null` and must decide what to do with the
   header value itself, knowing it is unauthenticated.
+- An empty HMAC key is refused (H-046). `ReactorServeOptions`, `ReactorProtocol.verifyEvent`,
+  `signedReply` and `deriveTenantKey` throw `ValidationError`; `AxiamWebhooks.verify` returns
+  `Failure(SignatureMismatch)`. Before, an empty webhook secret or signing key escaped as the JDK's
+  `IllegalArgumentException` from those helpers, or was accepted at construction. **Upgrade note:**
+  configure the key; code that caught `IllegalArgumentException` around these calls must catch
+  `ValidationError`. An infinite reactor `freshnessSkew`, which switched the freshness check off, is
+  refused as well.
+- A token whose `sub` is absent, empty or not a string is refused (§10.1 rule 13), by
+  `verifySession` and by `JwksVerifier.assertLocalClaims` (H-045).
+- A token whose `exp`, `nbf` or `iat` is too large to convert is refused. A huge `nbf` used to wrap
+  into the past and admit the token. A DPoP proof with such an `iat` is an `AuthError` instead of a
+  `DateTimeException`.
 - OPAQUE: a password containing a NUL character is refused with a `NetworkError` before the native
   call, instead of being cut at the NUL by the C ABI (H-054).
 

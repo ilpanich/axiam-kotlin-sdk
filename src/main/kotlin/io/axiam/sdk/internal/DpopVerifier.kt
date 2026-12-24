@@ -213,6 +213,9 @@ object DpopVerifier {
         // is as suspect as a stale one: it is how a one-sided skew allowance
         // becomes a long-lived proof.
         val iatNum = claims["iat"] as? Number ?: throw AuthError("DPoP proof iat must be a number")
+        if (!(abs(iatNum.toDouble()) <= JwksVerifier.MAX_EPOCH_SECONDS)) {
+            throw AuthError("DPoP proof iat is out of range")
+        }
         val iat = Instant.ofEpochSecond(iatNum.toLong())
         val now = request.now ?: Instant.now()
         if (abs(Duration.between(iat, now).seconds) > request.leeway.seconds) {

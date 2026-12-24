@@ -356,6 +356,16 @@ class DpopVerifierTest {
         }
     }
 
+    @Test
+    @DisplayName("an iat no Instant can hold is refused as an AuthError")
+    fun hugeIatIsRefused() {
+        val key = newKey()
+        for (iat in listOf<Number>(Long.MAX_VALUE, Long.MIN_VALUE, 1e300)) {
+            val proof = sign(key, header(key.toPublicJWK()), claims(mapOf("iat" to iat)))
+            assertThrows(AuthError::class.java) { DpopVerifier.verifyProof(proof, request(), store) }
+        }
+    }
+
     /**
      * Freshness bounds the window; the jti guard is what makes the window
      * unusable. Without this the same proof works repeatedly for a full minute.

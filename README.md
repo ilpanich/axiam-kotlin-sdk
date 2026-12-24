@@ -718,6 +718,7 @@ A signature check alone is not a guard.
 | 10 | `typ` (contract 1.68) | When the header carries `typ` it must be `at+jwt` (any case, with or without `application/`). `JWT`, `logout+jwt` and the `axiam-…+jwt` purpose types are refused. A header with no `typ` is not refused by this rule. |
 | 11 | `purpose` (contract 1.68) | A payload with a `purpose` member is refused, whatever its value and whatever `typ` says — the MFA-challenge and WebAuthn-state tokens share the access-token key and carry no `aud`. |
 | 12 | `kid` (contract 1.68) | Required. The key is selected by `kid`; there is no "the only key in the set" fallback. An unknown `kid` causes at most one JWKS re-fetch per 60 s window (§12.4 rule 2). |
+| 13 | `sub` | **Required**: a non-empty JSON string. |
 
 Every rule fails **closed** — a required claim that is absent, unparseable, or of the wrong JSON
 type rejects the token.
@@ -1378,6 +1379,8 @@ for every webhook delivery (`X-Axiam-Signature: t=<unix>,v1=<hex>` = HMAC-SHA256
 constant-time comparison (`MessageDigest.isEqual`) over the decoded MAC bytes. It returns a
 sealed `WebhookVerifyResult` — `Success(WebhookEvent)` or `Failure(WebhookVerifyError)` — never
 throws on a bad signature, and never surfaces the expected MAC or the secret in an error message.
+An **empty secret** (an unset environment variable is the usual cause) is refused as
+`SignatureMismatch`, since anyone can sign with the empty key.
 
 **`eventType` comes from the signed body, never from `X-Axiam-Event`.** That header is not covered
 by the signature, so `verify` ignores `eventHeader`; `eventType` is the body's top-level `"event"`

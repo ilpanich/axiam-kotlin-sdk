@@ -1,5 +1,7 @@
 package io.axiam.sdk.reactor
 
+import io.axiam.sdk.errors.FieldError
+import io.axiam.sdk.errors.ValidationError
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -149,6 +151,7 @@ public object ReactorProtocol {
         tenantId: UUID,
         keyVersion: Int = KEY_VERSION,
     ): ByteArray {
+        requireSigningKey(masterKey, "masterKey")
         val prk = hmac(HKDF_SALT, masterKey)
         val info = HKDF_DOMAIN_TAG + byteArrayOf(keyVersion.toByte()) + tenantIdBytes(tenantId)
         // One 32-byte output block, so the HKDF expand counter is a single 0x01.
@@ -183,15 +186,29 @@ public object ReactorProtocol {
      * full §22.3 order around it — reject `key_version < 2`, verify the MAC,
      * check freshness, check the nonce — and only then decodes the payload.
      *
-     * Never throws: a malformed body, a missing or null signature, non-hex
+     * No body makes it throw: a malformed body, a missing or null signature, non-hex
      * signature text and a wrong-length signature all verify as `false`. There
      * is no accept-when-absent path.
      *
      * @param signingKey the tenant's derived AMQP subkey
      * @param body the raw delivery body
      * @return `true` only when the MAC matches, compared in constant time
+     * @throws ValidationError when [signingKey] is empty
      */
-    public fun verifyEvent(signingKey: ByteArray, body: ByteArray): Boolean = try {
+    public fun verifyEvent(signingKey: ByteArray, body: ByteArray): Boolean {
+        requireSigningKey(signingKey, "signingKey")
+        return matchesMac(signingKey, body)
+    }
+
+    /** HMAC accepts a key of zero bytes, which anyone can sign with (§8 rule 1). */
+    internal fun requireSigningKey(key: ByteArray, option: String) {
+        if (key.isEmpty()) {
+            val message = "$option is empty: a signing key is required (CONTRACT.md §8 rule 1)"
+            throw ValidationError(message, listOf(FieldError(option, "is empty")))
+        }
+    }
+
+    private fun matchesMac(signingKey: ByteArray, body: ByteArray): Boolean = try {
         val parsed = parseObject(body)
         val presented = (parsed[SIGNATURE_FIELD] as? JsonPrimitive)
             ?.takeIf { it.isString }
@@ -246,6 +263,7 @@ public object ReactorProtocol {
      *   removes the only uniqueness the reply body carries beyond its timestamp.
      * @param issuedAt the reply's signing time
      * @return the signed reply body, ready to publish
+     * @throws ValidationError when [signingKey] is empty
      */
     public fun signedReply(
         signingKey: ByteArray,
@@ -256,6 +274,7 @@ public object ReactorProtocol {
         nonce: UUID,
         issuedAt: Instant,
     ): ByteArray {
+        requireSigningKey(signingKey, "signingKey")
         val canonicalObject = replyObject(correlationId, tenantId, event, decision, nonce, issuedAt)
         val signature = bytesToHex(hmac(signingKey, encode(canonicalObject)))
         return encode(JsonObject(canonicalObject + (SIGNATURE_FIELD to JsonPrimitive(signature))))
@@ -277,6 +296,7 @@ public object ReactorProtocol {
         now: Instant,
         skew: Duration = DEFAULT_FRESHNESS_SKEW,
     ): Boolean {
+        require(skew.isFinite()) { "skew must be finite" }
         val driftMillis = kotlin.math.abs(java.time.Duration.between(issuedAt, now).toMillis())
         return driftMillis <= skew.inWholeMilliseconds
     }
