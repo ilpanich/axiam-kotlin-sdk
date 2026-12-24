@@ -878,7 +878,7 @@ separate client type, no `*Async` twins):
 | `oidcRefresh(params)` | `POST /oauth2/token` (`refresh_token`) | Own single-flight guard (§9); distinct from `refresh()` |
 | `loginClientCredentials(params?)` | `POST /oauth2/token` (`client_credentials`) | No `openid` scope, no `id_token` |
 | `introspect(params)` | `POST /oauth2/introspect` | Requires confidential-client credentials |
-| `revoke(params)` | `POST /oauth2/revoke` | Idempotent: any `200` (including for an unknown token) is success |
+| `revoke(params)` | `POST /oauth2/revoke` | Public and confidential clients. Idempotent: any `200` (including for an unknown token) is success |
 | `ssoStart(params)` | `POST /api/v1/auth/federation/oidc/start` | Upstream-IdP SSO step 1 — no JWT required |
 | `ssoComplete(params)` | `POST /api/v1/auth/federation/oidc/callback` | Step 2 — session arrives as `Set-Cookie` via the §4 cookie jar |
 | `ssoProviders(params?)` | `GET /api/v1/auth/federation/providers` | Which "Sign in with X" buttons to render. Identifiers go in the **query string**, not a body. An **empty list is a success** — see below |

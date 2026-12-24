@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `revoke` works for a public client: with no secret configured it sends `client_id` alone instead
+  of failing before the request (contract 12.1 rule 4).
 - No redirect is followed for any request other than `GET` or `HEAD`, the authorization checks and
   a `301`, `302` or `303` answer included.
 - A sign-in answered `200` without a live `axiam_access` cookie (SSO and WebAuthn completions

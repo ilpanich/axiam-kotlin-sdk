@@ -819,16 +819,18 @@ internal class OidcSupport(
      * Only a `401` (client authentication failed) is mapped to
      * [OAuthProtocolError]; a `5xx` stays a [NetworkError] — returning `Unit`
      * does not make a server error "success" (CONTRACT.md §12 port addendum
-     * item 20).
+     * item 20). A confidential client sends its secret; a public client, one
+     * built without a secret, sends `client_id` alone. `introspect` still needs
+     * a secret.
      */
     suspend fun revoke(params: RevokeParams) {
         val configuration = params.configuration ?: oidcDiscover()
         val clientId = requireClientId()
-        val secret = requireClientSecret("revoke")
         val form = buildForm(
             "token" to params.token.expose(),
             "client_id" to clientId,
-            "client_secret" to secret,
+            // a public client sends client_id alone
+            "client_secret" to oidcClientSecret?.expose(),
             "token_type_hint" to params.tokenTypeHint,
         )
         val url = endpointUrl(

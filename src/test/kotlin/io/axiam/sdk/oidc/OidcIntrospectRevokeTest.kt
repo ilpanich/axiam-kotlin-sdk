@@ -121,12 +121,13 @@ class OidcIntrospectRevokeTest {
     }
 
     @Test
-    fun `revoke requires a configured client secret`(): Unit = runBlocking {
+    fun `a public client revokes without a client secret`(): Unit = runBlocking {
         val client = OidcTestKit.clientFor(server, clientSecret = null)
         client.oidcDiscover()
-        assertThrows(AuthError::class.java) {
-            runBlocking { client.revoke(RevokeParams.of("t", tenantId = "22222222-2222-2222-2222-222222222222")) }
-        }
+        dispatcher.onJson("/oauth2/revoke", 200, "")
+
+        client.revoke(RevokeParams.of("t", tenantId = "22222222-2222-2222-2222-222222222222"))
+        // No exception == success; SessionRulesTest checks the form that was sent.
     }
 
     @Test

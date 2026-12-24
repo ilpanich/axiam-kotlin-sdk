@@ -13,6 +13,8 @@ import io.axiam.sdk.oidc.CibaInitiateResponse
 import io.axiam.sdk.oidc.CibaPollParams
 import io.axiam.sdk.oidc.DeviceLoginParams
 import io.axiam.sdk.oidc.DevicePollParams
+import io.axiam.sdk.oidc.RevokeParams
+import io.axiam.sdk.oidc.IntrospectParams
 import io.axiam.sdk.oidc.SsoCompleteParams
 import io.axiam.sdk.oidc.SsoCompleteOauth2Params
 import io.axiam.sdk.oidc.SsoCompleteHandoffParams
@@ -472,6 +474,22 @@ class SessionRulesTest {
             }
         }
         assertEquals(emptyList<String>(), accepted)
+    }
+
+    // ---- revocation by a public client (contract 12.1 rule 4) ----
+
+    @Test
+    fun aPublicClientRevokesWithItsClientIdAlone() {
+        client.close()
+        client = AxiamClient.builder(http.url("/").toString(), TENANT).orgSlug("acme").retryDisabled()
+            .oidcClientId(OidcTestKit.CLIENT_ID).build()
+
+        run { client.revoke(RevokeParams(Sensitive.of("t"))) }
+
+        assertEquals(1, server.count("/oauth2/revoke"))
+        assertEquals("token=t&client_id=${OidcTestKit.CLIENT_ID}", server.last("/oauth2/revoke").body.clone().readUtf8())
+        assertTrue(failure { client.introspect(IntrospectParams(Sensitive.of("t"))) } is AuthError)
+        assertEquals(0, server.count("/oauth2/introspect"))
     }
 
     // ---- the code exchange's ID token ----
