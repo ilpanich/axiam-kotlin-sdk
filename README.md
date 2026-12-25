@@ -1418,47 +1418,66 @@ implements neither transport's inbound guard, so neither clause applies here.
 
 ## Webhook signature verification (§13)
 
-`io.axiam.sdk.webhook.AxiamWebhooks.verify(...)` verifies the signed-timestamp scheme AXIAM uses
-for every webhook delivery (`X-Axiam-Signature: t=<unix>,v1=<hex>` = HMAC-SHA256 over
-`"<timestamp>.<raw_body>"`), with a two-sided freshness window (default 300 s) and a
-constant-time comparison (`MessageDigest.isEqual`) over the decoded MAC bytes. It returns a
-sealed `WebhookVerifyResult` — `Success(WebhookEvent)` or `Failure(WebhookVerifyError)` — never
-throws on a bad signature, and never surfaces the expected MAC or the secret in an error message.
-An **empty secret** (an unset environment variable is the usual cause) is refused as
-`SignatureMismatch`, since anyone can sign with the empty key.
+AXIAM signs every delivery:
+`X-Axiam-Signature: t=<unix_seconds>,v1=<hex>,v2=<hex>`, where
+`v1 = HMAC-SHA256(secret, "<t>.<raw_body>")` and
+`v2 = HMAC-SHA-512(secret, "axiam-webhook-v2\n<t>\n<X-Axiam-Delivery>\n<X-Axiam-Event>\n<raw_body>")`.
+`v2` covers the delivery id and the event type; `v1` covers neither. After a secret change the server
+signs with the new and the previous secret until the grace window ends.
 
-**`eventType` comes from the signed body, never from `X-Axiam-Event`.** That header is not covered
-by the signature, so `verify` ignores `eventHeader`; `eventType` is the body's top-level `"event"`
-string, and `null` when the body has none.
+Pass the `X-Axiam-Delivery` and `X-Axiam-Event` headers. When your AXIAM server is 1.75 or later,
+switch on `requireV2`: without it, somebody who captured a delivery can strip the new signature and
+replay the body for up to five minutes under another delivery id.
+
+`io.axiam.sdk.webhook.AxiamWebhooks.verify(...)` checks the freshness window (default 300 s, both
+directions) and compares in constant time. It returns a sealed `WebhookVerifyResult` —
+`Success(WebhookEvent)` or `Failure(WebhookVerifyError)` — never throws on a bad signature, and never
+surfaces the expected MAC or the secret. An **empty secret** is refused as `SignatureMismatch`.
 
 **Pass the exact raw request body bytes.** Re-serializing a parsed JSON object changes key order
-and/or whitespace and breaks the MAC — read the body as bytes/text before any JSON parsing, and
-hand THAT to `verify`.
+and/or whitespace and breaks the MAC.
 
 ```kotlin
 import io.axiam.sdk.Sensitive
 import io.axiam.sdk.webhook.AxiamWebhooks
+import io.axiam.sdk.webhook.SignatureVersion
 import io.axiam.sdk.webhook.WebhookVerifyResult
 
 // Ktor example: rawBody is the untouched ByteArray this route received.
-fun handleWebhook(rawBody: ByteArray, signatureHeader: String) {
+suspend fun handleWebhook(call: ApplicationCall, rawBody: ByteArray) {
     val webhookSecret = Sensitive.of(System.getenv("AXIAM_WEBHOOK_SECRET"))
-    when (val result = AxiamWebhooks.verify(webhookSecret, signatureHeader, rawBody)) {
+    val result = AxiamWebhooks.verify(
+        secret = webhookSecret,
+        signatureHeader = call.request.headers["X-Axiam-Signature"].orEmpty(),
+        body = rawBody,
+        deliveryHeader = call.request.headers["X-Axiam-Delivery"],
+        eventHeader = call.request.headers["X-Axiam-Event"],
+        requireV2 = true, // server 1.75 or later
+    )
+    when (result) {
         is WebhookVerifyResult.Success -> {
-            // result.event.deliveryId is the X-Axiam-Delivery header — the
-            // at-least-once dedup key. A retry replays a validly-signed body
-            // inside the freshness window, so keep a short-lived seen-set of
-            // delivery ids if double-processing must be avoided.
-            println("verified ${result.event.eventType} (delivery=${result.event.deliveryId})")
+            val event = result.event
+            // Deduplicate on (this webhook, deliveryId), from a v2 result only.
+            val key = event.deliveryId
+                ?.takeIf { event.signatureVersion == SignatureVersion.V2 }
+                ?.let { "orders-webhook:$it" }
+            if (key == null || !seen.contains(key)) {
+                handle(event) // throws on failure, so the delivery is retried
+                if (key != null) seen.add(key, Duration.ofHours(24)) // only after the work succeeded
+            }
+            call.respond(HttpStatusCode.OK)
         }
-        is WebhookVerifyResult.Failure -> {
-            // result.error is one of MalformedHeader / SignatureMismatch /
-            // StaleTimestamp / FutureTimestamp — reject the delivery (e.g. 400).
-            println("rejected: ${result.error}")
-        }
+        is WebhookVerifyResult.Failure -> call.respond(HttpStatusCode.Unauthorized)
     }
 }
 ```
+
+**Deduplication.** The SDK ships no store. The key is the webhook plus `deliveryId`, only from a
+result verified with `v2`; keep it at least as long as the webhook retries and never less than
+24 hours; mark it done after the work succeeded. Never key on the signature, `t` or the body. With a
+`v1` result there is no safe key (`deliveryId` is `null`). Give each webhook its own secret.
+
+After `v1`, `eventType` is the body's `event` member; an unsigned header value is never returned.
 
 ## Reactors — AMQP extension actors (`io.axiam.sdk.reactor`, §22)
 

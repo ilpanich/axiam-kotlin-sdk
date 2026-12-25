@@ -48,8 +48,11 @@ class AxiamWebhooksTest {
             now = fixedNow,
         )
         require(result is WebhookVerifyResult.Success)
+        // A v1 result: the event type is the body's, and the unsigned delivery header is not
+        // returned (contract 1.75).
         assertEquals("user.created", result.event.eventType)
-        assertEquals("delivery-1", result.event.deliveryId)
+        assertEquals(null, result.event.deliveryId)
+        assertEquals(SignatureVersion.V1, result.event.signatureVersion)
         assertEquals(Instant.ofEpochSecond(ts), result.event.timestamp)
         assertTrue(result.event.body.contentEquals(body))
     }

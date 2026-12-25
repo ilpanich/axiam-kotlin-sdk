@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security: webhook signature v2 (CONTRACT §13, contract 1.75)
+
+- `AxiamWebhooks.verify` checks the `v2` signature, which covers the delivery id and the event type,
+  when `deliveryHeader` and `eventHeader` are given. With a `v2` present and both given, a wrong
+  `v2` is refused whatever `v1` says.
+- New: trailing parameter `requireV2` (off by default), `WebhookEvent.signatureVersion`, enum
+  `SignatureVersion`. The 1.7.1 `verify` signature and the 4-argument `WebhookEvent` constructor
+  stay, so compiled callers keep working. A header with only `v2` is accepted.
+- **Behaviour changes:** `deliveryId` is no longer the unsigned header echoed back: after `v1` (every
+  server older than 1.75) it is `null`, and `eventType` is the body's `event` member. `eventHeader`
+  is an input again, returned only after `v2`. `t` must be digits only, and a stale delivery is
+  reported as stale before its signature is checked.
+- Deduplicate on webhook plus `deliveryId` from a `v2` result only, keep it at least 24 hours, mark
+  it done after the work succeeded.
+- Upgrade order: the server, then the SDK, pass the two headers, then switch `requireV2` on.
+
 ### Upgrade notes
 
 - `logout()` after `authenticateDevice()` sends nothing and succeeds: it discards the device token,
@@ -131,7 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AxiamWebhooks.verify` no longer returns `WebhookEvent.eventType` from the unsigned
   `X-Axiam-Event` header, which anyone holding one signed delivery could rewrite (H-080). It is now
   the signed body's top-level `"event"` string, or `null` when the body has none; `eventHeader` is
-  still accepted and ignored. **Upgrade note:** AXIAM's current user event bodies carry no `event`
+  not returned for a `v1` delivery (a `v2` result returns the signed value, see above). **Upgrade note:** AXIAM's current user event bodies carry no `event`
   field, so a receiver that routes on `eventType` gets `null` and must decide what to do with the
   header value itself, knowing it is unauthenticated.
 - The SSF receiver refuses a SET older than the replay window or dated more than 300 s ahead

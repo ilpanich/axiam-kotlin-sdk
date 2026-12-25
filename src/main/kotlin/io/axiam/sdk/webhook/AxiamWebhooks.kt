@@ -20,19 +20,35 @@ import javax.crypto.spec.SecretKeySpec
  * | Header | Value |
  * |---|---|
  * | `X-Axiam-Timestamp` | unix seconds, decimal ASCII |
- * | `X-Axiam-Signature` | `t=<unix_seconds>,v1=<hex_lowercase_hmac>` |
+ * | `X-Axiam-Signature` | `t=<unix_seconds>,v1=<hex>[,v1=<hex>],v2=<hex>[,v2=<hex>]` |
  * | `X-Axiam-Event` | event type string |
  * | `X-Axiam-Delivery` | delivery UUID (at-least-once dedup key) |
  *
- * `v1 = HMAC-SHA256(secret_utf8_bytes, "<timestamp>.<raw_body>")`, hex-encoded
- * lowercase, where `<timestamp>` is byte-identical to the `t=` field.
+ * `v1 = HMAC-SHA256(secret, "<t>.<raw_body>")` and (contract 1.75)
+ * `v2 = HMAC-SHA-512(secret, "axiam-webhook-v2\n<t>\n<X-Axiam-Delivery>\n<X-Axiam-Event>\n<raw_body>")`,
+ * where `<t>` is byte-identical to the `t=` field. `v2` covers the delivery id and the event
+ * type; `v1` covers neither.
+ *
+ * Pass the `X-Axiam-Delivery` and `X-Axiam-Event` headers. When your AXIAM server is 1.75 or
+ * later, switch on `requireV2`: without it, somebody who captured a delivery can strip the new
+ * signature and replay the body for up to five minutes under another delivery id.
+ *
+ * **Deduplication.** The SDK ships no store. The key is the webhook plus
+ * [WebhookEvent.deliveryId], only from a result verified with `v2`; keep it at least as long as
+ * the webhook retries and never less than 24 hours; mark it done after the work succeeded; never
+ * key on the signature, `t` or the body. With a `v1` result there is no safe key.
  */
 object AxiamWebhooks {
 
     /** Default freshness window (CONTRACT.md §13.2): ±300 seconds. */
     val DEFAULT_TOLERANCE: Duration = Duration.ofSeconds(300)
 
-    private const val HMAC_ALGORITHM = "HmacSHA256"
+    private const val V1_ALGORITHM = "HmacSHA256"
+    private const val V2_ALGORITHM = "HmacSHA512"
+
+    /** The longest delivery id and event type a `v2` signature may cover, in bytes. */
+    private const val MAX_DELIVERY_ID = 128
+    private const val MAX_EVENT_TYPE = 255
 
     /**
      * Verifies a webhook delivery and, on success, returns the parsed
@@ -47,66 +63,53 @@ object AxiamWebhooks {
      * @param secret the webhook's plaintext signing secret (CONTRACT.md §7 —
      *   wrapped [Sensitive] since this SDK has that type). Its raw UTF-8 bytes
      *   are the HMAC key.
-     * @param signatureHeader the raw `X-Axiam-Signature` header value
-     *   (`t=<unix>,v1=<hex>[,v1=<hex>...]`). This is the ONLY source of the
-     *   timestamp used in the MAC — [timestampHeader], if supplied, is
+     * @param signatureHeader the raw `X-Axiam-Signature` header value. This is the ONLY
+     *   source of the timestamp used in the MAC — [timestampHeader], if supplied, is
      *   cross-checked against it but never substituted for it.
      * @param body the raw request body bytes, untouched.
      * @param timestampHeader optional `X-Axiam-Timestamp` header value. When
      *   supplied it MUST equal the `t=` value parsed from [signatureHeader];
      *   a mismatch is treated as a malformed header (CONTRACT.md §13.3 rule 2).
-     * @param eventHeader the `X-Axiam-Event` header value. Accepted and ignored:
-     *   the MAC does not cover it, so anyone who holds one signed delivery can
-     *   relabel it. [WebhookEvent.eventType] is read from the signed body.
-     * An empty [secret] is refused with [WebhookVerifyError.SignatureMismatch]
-     * (CONTRACT.md §13.3 rule 8).
+     * @param eventHeader the `X-Axiam-Event` header exactly as received, or `null`. Covered
+     *   by `v2`; never returned unverified.
+     * @param deliveryHeader the `X-Axiam-Delivery` header exactly as received, or `null`.
+     *   Covered by `v2`; never returned unverified.
      *
-     * @param deliveryHeader optional `X-Axiam-Delivery` header value, echoed
-     *   back on [WebhookEvent.deliveryId] on success — not covered by the
-     *   MAC. Callers should dedup retried deliveries on this id (CONTRACT.md
-     *   §13.3 rule 7): a retry replays a validly-signed body within the
-     *   freshness window.
+     * With a `v2` in the header and both values given, `v2` alone decides: a mismatch is a
+     * failure even where `v1` matches, and the values must be visible ASCII (0x21-0x7E), at
+     * most 128 and 255 bytes. Otherwise `v1` is checked, unless [requireV2] is set. An empty
+     * [secret] is refused with [WebhookVerifyError.SignatureMismatch] (§13.3 rule 8).
      * @param tolerance the two-sided freshness window; a `t` further than
      *   this from [now] in EITHER direction is rejected. Defaults to
      *   [DEFAULT_TOLERANCE] (300 seconds).
      * @param now the "current time" to check freshness against — an
      *   injection seam for deterministic tests; defaults to [Instant.now].
+     * @param requireV2 refuse a delivery that cannot be checked with `v2`. Off by default.
      */
     fun verify(
         secret: Sensitive<String>,
         signatureHeader: String,
         body: ByteArray,
         timestampHeader: String? = null,
-        @Suppress("UNUSED_PARAMETER") eventHeader: String? = null,
+        eventHeader: String? = null,
         deliveryHeader: String? = null,
         tolerance: Duration = DEFAULT_TOLERANCE,
         now: Instant = Instant.now(),
+        requireV2: Boolean = false,
     ): WebhookVerifyResult {
-        val parsed = parseSignatureHeader(signatureHeader)
-            ?: return WebhookVerifyResult.Failure(WebhookVerifyError.MalformedHeader)
-        val (timestamp, candidateMacs) = parsed
-
-        // §13.3 rule 2: X-Axiam-Timestamp is redundant with `t=` — only the
-        // latter is covered by the MAC. When both are supplied they MUST agree.
-        if (timestampHeader != null && timestampHeader.trim() != timestamp.toString()) {
-            return WebhookVerifyResult.Failure(WebhookVerifyError.MalformedHeader)
-        }
-
         // §13.3 rule 8: no signature can prove anything under an empty secret.
         if (secret.expose().isEmpty()) {
             return WebhookVerifyResult.Failure(WebhookVerifyError.SignatureMismatch)
         }
 
-        // §13.3 rule 4: recompute the MAC and compare EVERY supplied `v1`
-        // candidate using a constant-time comparison over the DECODED bytes.
-        // A hex-decode failure fails closed (counts as "no match"), never throws.
-        val expectedMac = hmacSha256(secret.expose(), signedPayload(timestamp, body))
-        val signatureValid = candidateMacs.any { hex ->
-            val decoded = decodeHexOrNull(hex)
-            decoded != null && decoded.size == expectedMac.size && MessageDigest.isEqual(decoded, expectedMac)
-        }
-        if (!signatureValid) {
-            return WebhookVerifyResult.Failure(WebhookVerifyError.SignatureMismatch)
+        val parsed = parseSignatureHeader(signatureHeader)
+            ?: return WebhookVerifyResult.Failure(WebhookVerifyError.MalformedHeader)
+        val timestamp = parsed.timestamp
+
+        // §13.3 rule 2: X-Axiam-Timestamp is redundant with `t=` — only the
+        // latter is covered by the MAC. When both are supplied they MUST agree.
+        if (timestampHeader != null && timestampHeader.trim() != timestamp.toString()) {
+            return WebhookVerifyResult.Failure(WebhookVerifyError.MalformedHeader)
         }
 
         // §13.3 rule 5: freshness is two-sided — a future-dated `t` is
@@ -120,15 +123,59 @@ object AxiamWebhooks {
             return WebhookVerifyResult.Failure(WebhookVerifyError.FutureTimestamp)
         }
 
-        return WebhookVerifyResult.Success(
-            WebhookEvent(
-                eventType = signedEventType(body),
-                deliveryId = deliveryHeader,
-                timestamp = Instant.ofEpochSecond(timestamp),
-                body = body,
-            ),
-        )
+        val event = if (parsed.v2.isNotEmpty() && deliveryHeader != null && eventHeader != null) {
+            if (!isSignable(deliveryHeader, MAX_DELIVERY_ID) || !isSignable(eventHeader, MAX_EVENT_TYPE)) {
+                return WebhookVerifyResult.Failure(WebhookVerifyError.MalformedHeader)
+            }
+            // A wrong v2 is final: falling back to v1 would let a good old v1 carry a changed
+            // delivery id or event type.
+            val prefix = "axiam-webhook-v2\n${parsed.timestampText}\n$deliveryHeader\n$eventHeader\n"
+            if (!anyMatches(parsed.v2, hmac(V2_ALGORITHM, secret.expose(), prefix, body))) {
+                return WebhookVerifyResult.Failure(WebhookVerifyError.SignatureMismatch)
+            }
+            WebhookEvent(eventHeader, deliveryHeader, Instant.ofEpochSecond(timestamp), body, SignatureVersion.V2)
+        } else {
+            if (requireV2) return WebhookVerifyResult.Failure(WebhookVerifyError.SignatureMismatch)
+            if (parsed.v1.isEmpty()) return WebhookVerifyResult.Failure(WebhookVerifyError.MalformedHeader)
+            val expected = hmac(V1_ALGORITHM, secret.expose(), "${parsed.timestampText}.", body)
+            if (!anyMatches(parsed.v1, expected)) {
+                return WebhookVerifyResult.Failure(WebhookVerifyError.SignatureMismatch)
+            }
+            // v1 covers neither header, so neither is returned.
+            WebhookEvent(signedEventType(body), null, Instant.ofEpochSecond(timestamp), body)
+        }
+
+        return WebhookVerifyResult.Success(event)
     }
+
+    /** Keeps the signature compiled into callers of 1.7.1; hidden from source. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    fun verify(
+        secret: Sensitive<String>,
+        signatureHeader: String,
+        body: ByteArray,
+        timestampHeader: String? = null,
+        eventHeader: String? = null,
+        deliveryHeader: String? = null,
+        tolerance: Duration = DEFAULT_TOLERANCE,
+        now: Instant = Instant.now(),
+    ): WebhookVerifyResult = verify(
+        secret, signatureHeader, body, timestampHeader, eventHeader, deliveryHeader, tolerance, now, false,
+    )
+
+    /** 1 to [limit] bytes of visible ASCII. */
+    private fun isSignable(value: String, limit: Int): Boolean =
+        value.length in 1..limit && value.all { it.code in 0x21..0x7e }
+
+    /**
+     * Compares every candidate in constant time over the DECODED bytes (§13.3 rule 4). A
+     * value that does not decode does not match and does not stop the others.
+     */
+    private fun anyMatches(candidates: List<String>, expected: ByteArray): Boolean =
+        candidates.fold(false) { matched, hex ->
+            val decoded = decodeHexOrNull(hex)
+            (decoded != null && MessageDigest.isEqual(decoded, expected)) || matched
+        }
 
     /**
      * The verified body's top-level `"event"` string, or `null` when the body is not a JSON
@@ -139,27 +186,32 @@ object AxiamWebhooks {
         (event as? JsonPrimitive)?.takeIf { it.isString }?.content
     }.getOrNull()
 
-    /** `"<timestamp>.<raw_body>"` as ASCII/UTF-8 bytes — exactly what the server signs. */
-    private fun signedPayload(timestamp: Long, body: ByteArray): ByteArray =
-        "$timestamp.".toByteArray(Charsets.US_ASCII) + body
-
-    private fun hmacSha256(secret: String, message: ByteArray): ByteArray {
-        val mac = Mac.getInstance(HMAC_ALGORITHM)
-        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), HMAC_ALGORITHM))
-        return mac.doFinal(message)
+    /** The HMAC of [prefix] followed by [body]. */
+    private fun hmac(algorithm: String, secret: String, prefix: String, body: ByteArray): ByteArray {
+        val mac = Mac.getInstance(algorithm)
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), algorithm))
+        mac.update(prefix.toByteArray(Charsets.UTF_8))
+        return mac.doFinal(body)
     }
 
+    private class ParsedHeader(
+        val timestampText: String,
+        val timestamp: Long,
+        val v1: List<String>,
+        val v2: List<String>,
+    )
+
     /**
-     * Parses `t=<value>,v1=<value>[,v1=<value>...]` (CONTRACT.md §13.3 rule 3):
-     * unknown keys/schemes are ignored for forward compatibility, but this
-     * returns `null` (malformed) unless there is EXACTLY one `t` (a valid
-     * non-negative integer) and AT LEAST one `v1` — a header with no `v1` is a
-     * failure, never treated as "nothing to check, so allow it".
+     * Parses `t=<value>,v1=<value>[,v1=…],v2=<value>[,v2=…]` (CONTRACT.md §13.3 rule 3):
+     * unknown keys are ignored for forward compatibility, but this returns `null` (malformed)
+     * unless there is EXACTLY one `t` (ASCII digits only) and AT LEAST one `v1` or `v2` — a
+     * header with nothing to check is a failure.
      */
-    private fun parseSignatureHeader(header: String): Pair<Long, List<String>>? {
-        var timestamp: Long? = null
+    private fun parseSignatureHeader(header: String): ParsedHeader? {
+        var timestampText: String? = null
         var timestampCount = 0
-        val v1Candidates = mutableListOf<String>()
+        val v1 = mutableListOf<String>()
+        val v2 = mutableListOf<String>()
 
         for (rawPart in header.split(',')) {
             val part = rawPart.trim()
@@ -171,16 +223,19 @@ object AxiamWebhooks {
             when (key) {
                 "t" -> {
                     timestampCount++
-                    timestamp = value.toLongOrNull()
+                    timestampText = value
                 }
-                "v1" -> if (value.isNotEmpty()) v1Candidates.add(value)
+                "v1" -> if (value.isNotEmpty()) v1.add(value)
+                "v2" -> if (value.isNotEmpty()) v2.add(value)
             }
         }
 
         if (timestampCount != 1) return null
-        val t = timestamp ?: return null
-        if (v1Candidates.isEmpty()) return null
-        return t to v1Candidates
+        val text = timestampText ?: return null
+        if (!text.all { it in '0'..'9' }) return null
+        val timestamp = text.toLongOrNull() ?: return null
+        if (v1.isEmpty() && v2.isEmpty()) return null
+        return ParsedHeader(text, timestamp, v1, v2)
     }
 
     private fun decodeHexOrNull(hex: String): ByteArray? {
