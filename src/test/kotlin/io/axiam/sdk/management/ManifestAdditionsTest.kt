@@ -81,6 +81,8 @@ class ManifestAdditionsTest {
         var refuseAssigns = 0
         /** Refuse every unassign. */
         var refuseUnassign = false
+        /** Somebody else removes the row first: every unassign then finds nothing and answers 404. */
+        var unassignGone = false
         /** A pre-1.75 server: one assignment per (subject, role). */
         var oneScopePerRole = false
 
@@ -358,7 +360,11 @@ class ManifestAdditionsTest {
                 tenant.assignments.removeAll {
                     it.role == roleId && it.kind == kind && it.subject == subject && it.resourceId == resourceParam
                 }
-                if (tenant.assignments.size == before) MockResponse().setResponseCode(404) else MockResponse().setResponseCode(204)
+                if (tenant.unassignGone || tenant.assignments.size == before) {
+                    MockResponse().setResponseCode(404)
+                } else {
+                    MockResponse().setResponseCode(204)
+                }
             }
             method == "GET" && segments == listOf("groups") -> json(200, page(tenant.groups.map(::groupJson)))
             method == "GET" && segments.size == 3 && segments[0] == "groups" && segments[2] == "members" ->
@@ -827,6 +833,74 @@ class ManifestAdditionsTest {
         assertTrue(report.failure!!.outcome.message!!.contains("1.75"), report.failure!!.outcome.message!!)
         assertEquals(listOf("POST"), bindingWrites(at).map { it.method }, "no unassign")
         assertEquals(listOf(a), tenant.assignments.map { it.resourceId })
+    }
+
+    // S2-R6: a 1.75 server answers 404 for a role the subject does not hold on that scope. For
+    // apply that is "already removed": the step is done and the run goes on.
+
+    @Test
+    fun `a 404 on a remove counts as removed and the run goes on`() = runBlocking {
+        for (kind in kinds) {
+            resetTenant()
+            val a = tenant.seedResource("site-1")
+            val b = tenant.seedResource("site-2")
+            val role = tenant.seedRole("Concierge")
+            val subject = seedSubject(kind)
+            for (resource in listOf(a, b, null)) {
+                tenant.seedAssignment(FakeAssignment(kind, role, subject, resource, true, null))
+            }
+            tenant.unassignGone = true
+
+            val at = mark()
+            val report = client.management().manifest()
+                .apply(binding(kind, ManagementManifest.RoleBinding.at("concierge", "s2")))
+
+            assertTrue(report.isComplete, "$kind ${report.failure}")
+            assertEquals(listOf("DELETE", "DELETE"), bindingWrites(at).map { it.method }, kind)
+            tenant.unassignGone = false
+        }
+    }
+
+    @Test
+    fun `a 404 on the unassign of a changed inherit goes on to assign`() = runBlocking {
+        val site = tenant.seedResource("site-1")
+        val role = tenant.seedRole("Concierge")
+        tenant.seedAssignment(FakeAssignment("users", role, tenant.seedUser("ann"), site, true, null))
+        tenant.unassignGone = true
+
+        val at = mark()
+        val report = client.management().manifest()
+            .apply(binding("users", ManagementManifest.RoleBinding.atOnly("concierge", "s1")))
+
+        assertTrue(report.isComplete, "${report.failure}")
+        assertEquals(listOf("DELETE", "POST"), bindingWrites(at).map { it.method })
+    }
+
+    @Test
+    fun `a failed assign after a 404 restores nothing`() = runBlocking {
+        val site = tenant.seedResource("site-1")
+        val role = tenant.seedRole("Concierge")
+        tenant.seedAssignment(FakeAssignment("users", role, tenant.seedUser("ann"), site, true, null))
+        tenant.unassignGone = true
+        tenant.refuseAssigns = 1
+
+        val at = mark()
+        val outcome = client.management().manifest()
+            .apply(binding("users", ManagementManifest.RoleBinding.atOnly("concierge", "s1"))).failure!!.outcome
+
+        assertEquals(ApplyReport.Status.FAILED, outcome.status)
+        assertEquals(listOf("DELETE", "POST"), bindingWrites(at).map { it.method }, "nothing was removed")
+    }
+
+    @Test
+    fun `a direct unassign still reports a 404`() = runBlocking {
+        tenant.unassignGone = true
+        val role = tenant.seedRole("Concierge")
+        val user = tenant.seedUser("ann")
+
+        val thrown = runCatching { client.management().roles().unassignFromUser(role, user, null) }
+
+        assertTrue(thrown.exceptionOrNull() is io.axiam.sdk.errors.NotFoundError, "$thrown")
     }
 
     @Test

@@ -2540,6 +2540,12 @@ Only a change of `inherit` on the same scope unassigns first. If the process end
 calls, the subject holds neither until the next `apply`; losing a role with a `deny` grant widens
 access. Two resources of one name under one parent are refused when the manifest is built.
 
+A `404` on an unassign means the assignment is already gone (a 1.75 server answers it for a scope
+the subject does not hold the role on): `apply` counts it as removed and goes on, and restores
+nothing it did not remove. The response does not tell an unknown role or subject apart from that,
+and none of them leaves anything to remove. Other errors are reported as before, and a direct
+`unassignFrom*` call still throws `NotFoundError`.
+
 #### The `network` section (§27.6.2, contract 1.62)
 
 `ManagementManifest.network` states the tenant's `Session-Timeout` cap, its network segments and
