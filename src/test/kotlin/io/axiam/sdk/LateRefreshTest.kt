@@ -39,7 +39,7 @@ class LateRefreshTest {
                 release.await(10, TimeUnit.SECONDS)
                 TestSupport.loginOkResponse(stale, "stale-refresh").setHeader("X-CSRF-Token", "csrf-stale")
             }
-            "/api/v1/auth/logout" -> MockResponse()
+            "/api/v1/auth/logout" -> MockResponse().setResponseCode(204)
                 .addHeader("Set-Cookie", "axiam_access=; Max-Age=0; Path=/")
                 .addHeader("Set-Cookie", "axiam_refresh=; Max-Age=0; Path=/")
             else -> TestSupport.json(200, """{"allowed":true}""")

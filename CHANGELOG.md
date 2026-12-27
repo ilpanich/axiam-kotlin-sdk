@@ -135,9 +135,12 @@ Additive; the released operations send the same requests.
   for the next. A settled refresh never answers an explicit `refresh()`.
 - `logout()` clears the client before it sends. When the access token has expired, or the logout is
   answered `401`, it refreshes once for that purpose alone and logs out with the new token, so the
-  session ends at the server; a refused refresh means it already has. A refresh already in flight is
-  waited for, not repeated. Before, an expired access cookie made `logout()` throw and left the server
-  session alive.
+  session ends at the server. A refresh already in flight is waited for, not repeated; if that one
+  fails, the logout is sent once with the access token held. Before, an expired access cookie made
+  `logout()` throw and left the server session alive.
+- Only a `204` of the logout is a success (contract 9 rule 9, contract 1.75). Everything else is thrown,
+  a refresh refused with `401` included: it does not prove that the session is over. **Upgrade note:**
+  catch the exception of `logout()`, and do not tell the person that they are signed out after one.
 - The transport no longer re-sends a refresh or a logout on a fresh connection: a single-use refresh
   token sent twice reads as theft.
 - A refresh of an earlier session that fails gives its callers `AuthError`, as a successful one does.

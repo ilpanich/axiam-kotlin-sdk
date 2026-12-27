@@ -1081,14 +1081,51 @@ class SessionMatrixTest {
         client.close()
     }
 
+    /** A refused refresh does not prove that the session is over (contract 1.75). */
     @Test
-    fun row17_aRefusedRefreshMeansTheSessionIsAlreadyOver() {
+    fun row17_aRefusedRefreshIsReportedAndNoLogoutIsSent() {
         val client = signedInWithAnExpiredCookie()
         server.answerOnce(REFRESH, MockResponse().setResponseCode(401))
-        run { client.logout() }
+        assertFails<AuthError> { run { client.logout() } }
         assertEquals(listOf(REFRESH), sessionCalls())
         assertNothingHeld(client)
         client.close()
+    }
+
+    @Test
+    fun row17_onlyA204IsASuccess() {
+        for (status in listOf(200, 202, 302)) {
+            val client = signedInAsA()
+            server.requests.clear()
+            server.answerOnce(LOGOUT, MockResponse().setResponseCode(status))
+            assertFails<NetworkError>("$status") { run { client.logout() } }
+            assertEquals(listOf(LOGOUT), sessionCalls(), "$status")
+            assertNothingHeld(client)
+            client.close()
+        }
+    }
+
+    @Test
+    fun row17_aRunningRefreshThatFailsAndThenA401OfTheLogoutIsReported() {
+        for (status in listOf(401, 500)) {
+            val client = signedInAsA()
+            server.requests.clear()
+            server.answerOnce(LOGOUT, MockResponse().setResponseCode(401))
+            val gate = server.hold(REFRESH)
+            gate.answer = MockResponse().setResponseCode(status)
+            val refresh = bg { client.refresh() }
+            gate.await()
+            val logout = bg { client.logout() }
+            Thread.sleep(200)
+            gate.release()
+
+            assertTrue(failureOf(logout) is AuthError, "$status")
+            failureOf(refresh)
+            assertEquals(1, server.count(REFRESH), "$status")
+            assertEquals(1, server.count(LOGOUT), "$status")
+            assertNothingHeld(client)
+            client.close()
+        }
     }
 
     @Test
@@ -1130,7 +1167,7 @@ class SessionMatrixTest {
         server.requests.clear()
         server.answerOnce(LOGOUT, refused)
         server.answerOnce(REFRESH, refused)
-        run { client.logout() }
+        assertFails<AuthError> { run { client.logout() } }
         assertEquals(listOf(LOGOUT, REFRESH), sessionCalls())
         assertNothingHeld(client)
         client.close()
@@ -1160,12 +1197,8 @@ class SessionMatrixTest {
                         assertNull(failure, which)
                         assertLoggedOutWith(fresh, "c-a2")
                     }
-                    status == 401 -> {
-                        assertNull(failure, which)
-                        assertEquals(0, server.count(LOGOUT), which)
-                    }
                     expired -> {
-                        assertNotNull(failure, which)
+                        assertTrue(if (status == 401) failure is AuthError else failure is NetworkError, which)
                         assertEquals(0, server.count(LOGOUT), which)
                     }
                     else -> {

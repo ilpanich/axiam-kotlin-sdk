@@ -3002,6 +3002,12 @@ deliberately outlives the client object — that is what lets a process restart 
 a `close()` that logged out would silently end every user's session on each deploy. Call
 `logout()` first if ending the session is what you want.
 
+**`logout()` ends the session at both ends.** The client forgets it first, whatever the server answers. If
+the access token has expired, or is refused, the SDK refreshes once, for this purpose alone, and logs
+out with the result. Only a `204` of the logout is a success; everything else is thrown, a refused
+refresh included, because the session may still be live at the server. **After a failed `logout()` do
+not tell the person that they are signed out**; say that the sign-out could not be confirmed.
+
 ### Telemetry hooks (§19)
 
 Wire metrics without this module depending on any metrics library:

@@ -994,7 +994,11 @@ class AxiamClient private constructor(
         refreshGuard.refreshIfNeeded(observed, askedUnder) { session.doHttpRefresh(actingTenant, askedUnder) }
     }
 
-    /** `POST /api/v1/auth/logout` (§1) and clears in-memory session state. */
+    /**
+     * `POST /api/v1/auth/logout` (§1, §9 rule 9). This client forgets the session first, whatever
+     * follows; the call succeeds only when the server answers `204`. After an exception the session
+     * may still be live at the server: do not tell the person that they are signed out.
+     */
     suspend fun logout() {
         ensureOpen()
         // §9 rule 9: the client is cleared first, whatever the server then answers, so that
@@ -1012,7 +1016,7 @@ class AxiamClient private constructor(
     /**
      * Ends the departed session at the server. `POST /auth/logout` needs a valid access token:
      * without one, or on a `401`, the session is refreshed once for this purpose alone. A refused
-     * refresh means the session is already over.
+     * refresh is reported too: it does not prove that the session is over.
      */
     private suspend fun endAtServer(departure: Departure) {
         var current = departure
@@ -1021,19 +1025,19 @@ class AxiamClient private constructor(
         if (running != null) {
             // never spend the same single-use refresh token twice
             refreshed = true
-            current = renewedBy(departure, running, needed = !departure.usable) ?: return
+            current = renewedBy(departure, running, needed = !departure.usable)
         } else if (!departure.usable && departure.canRefresh) {
             refreshed = true
-            current = renewedBy(departure, refreshDetached(departure), needed = true) ?: return
+            current = renewedBy(departure, refreshDetached(departure), needed = true)
         }
         var response = sendLogout(current)
         try {
             if (response.code == 401 && !refreshed && current.canRefresh) {
                 response.close()
-                current = renewedBy(current, refreshDetached(current), needed = true) ?: return
+                current = renewedBy(current, refreshDetached(current), needed = true)
                 response = sendLogout(current)
             }
-            if (response.code >= 300) {
+            if (response.code != 204) {
                 throw ErrorMapper.fromHttpStatus(response.code, "logout failed", response)
             }
         } finally {
@@ -1042,15 +1046,14 @@ class AxiamClient private constructor(
     }
 
     /**
-     * The credentials to log out with after [refresh]: `null` if it was refused, so that nothing
-     * is left to end. A refresh that failed otherwise is reported, unless the access token held
-     * can still be used.
+     * The credentials to log out with after [refresh]. A refresh that failed, a `401` included, is
+     * reported when it is [needed]; else the access token held is used.
      */
     private suspend fun renewedBy(
         departure: Departure,
         refresh: Deferred<Departure.Answer>,
         needed: Boolean,
-    ): Departure? {
+    ): Departure {
         val deadline = totalTimeoutMillis(httpClient)
         val outcome = runCatching {
             if (deadline == 0L) refresh.await() else withTimeout(deadline) { refresh.await() }
@@ -1059,7 +1062,6 @@ class AxiamClient private constructor(
             if (needed) throw NetworkError("logout failed: the refresh it needs did not answer", it)
             return departure
         }
-        if (answer.status == 401) return null
         val renewed = if (answer.status < 300) departure.renewedBy(answer) else null
         if (renewed != null) return renewed
         if (!needed) return departure
