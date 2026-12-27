@@ -66,10 +66,14 @@ import io.axiam.sdk.oidc.SsoStartResult
 import io.axiam.sdk.opaque.KsfParams
 import io.axiam.sdk.opaque.Opaque
 import io.axiam.sdk.opaque.OpaqueEnrollment
+import io.axiam.sdk.account.LinkProof
 import io.axiam.sdk.account.MfaEnrollment
 import io.axiam.sdk.account.MyProviderLinks
+import io.axiam.sdk.account.NativeProviderLinkStart
+import io.axiam.sdk.account.ProviderLinkOffer
 import io.axiam.sdk.account.ProviderLinkResult
 import io.axiam.sdk.account.ProviderLinkStart
+import io.axiam.sdk.account.ProviderLinkStepUp
 import io.axiam.sdk.account.ProviderLinkSupport
 import io.axiam.sdk.account.PasswordResetConfirmation
 import io.axiam.sdk.account.PasswordResetContext
@@ -3026,7 +3030,9 @@ class AxiamClient private constructor(
         invitationToken: Sensitive<String>? = null,
     ): ProviderLinkStart {
         ensureOpen()
-        return providerLinks.start(federationConfigId, redirectUri, currentPassword, invitationToken)
+        return providerLinks.start(
+            "startProviderLink", federationConfigId, redirectUri, LinkProof.password(currentPassword), invitationToken,
+        )
     }
 
     /**
@@ -3057,7 +3063,7 @@ class AxiamClient private constructor(
      */
     suspend fun unlinkProvider(linkId: UUID, currentPassword: Sensitive<String>) {
         ensureOpen()
-        providerLinks.unlink(linkId, currentPassword)
+        providerLinks.unlink("unlinkProvider", linkId, LinkProof.password(currentPassword))
     }
 
     /**
@@ -3086,7 +3092,9 @@ class AxiamClient private constructor(
         currentPassword: Sensitive<String>,
     ): ProviderLinkResult {
         ensureOpen()
-        return providerLinks.native(provider, idToken, nonce, currentPassword)
+        return providerLinks.native(
+            "linkProviderIdToken", provider, idToken, nonce, LinkProof.password(currentPassword), null,
+        )
     }
 
     /**
@@ -3099,6 +3107,108 @@ class AxiamClient private constructor(
         nonce: ProviderNonce,
         currentPassword: Sensitive<String>,
     ): ProviderLinkResult = linkProviderIdToken(provider, idToken, nonce.raw, currentPassword)
+
+    // Contract 1.75, §38.1 rules 14 to 18. Each of these is sent once: no refresh, no replay, no
+    // redirect. The SDK chooses no proof and starts no step-up, sign-in or accept of its own.
+
+    /**
+     * `POST /api/v1/users/me/federation-links/step-up/start` (§38.1 rule 14) — begin the sign-in
+     * at a linked provider that confirms a change, for an account without a password.
+     *
+     * [linkId] is a link whose [io.axiam.sdk.account.LinkedProvider.canStepUp] is `true`. As with
+     * [startProviderLink], send the browser to the returned URL, and compare `state` at the
+     * callback before you call [completeProviderLinkStepUp] on this same client.
+     */
+    suspend fun startProviderLinkStepUp(linkId: UUID, redirectUri: String): ProviderLinkStart {
+        ensureOpen()
+        return providerLinks.startStepUp(linkId, redirectUri)
+    }
+
+    /**
+     * `POST /api/v1/users/me/federation-links/step-up/complete` (§38.1 rule 14) — the token for
+     * [LinkProof.stepUpToken]. `403` with [io.axiam.sdk.errors.AuthzError.error]
+     * `step_up_unavailable` and a `reasonCode` when the provider does not show a new sign-in.
+     */
+    suspend fun completeProviderLinkStepUp(state: String, code: Sensitive<String>): ProviderLinkStepUp {
+        ensureOpen()
+        return providerLinks.completeStepUp(state, code)
+    }
+
+    /** [startProviderLink] with a [proof] of either kind (§38.1 rule 15). */
+    suspend fun startProviderLinkWithProof(
+        federationConfigId: UUID,
+        redirectUri: String,
+        proof: LinkProof,
+        invitationToken: Sensitive<String>? = null,
+    ): ProviderLinkStart {
+        ensureOpen()
+        return providerLinks.start("startProviderLinkWithProof", federationConfigId, redirectUri, proof, invitationToken)
+    }
+
+    /** [unlinkProvider] with a [proof] of either kind (§38.1 rule 15). */
+    suspend fun unlinkProviderWithProof(linkId: UUID, proof: LinkProof) {
+        ensureOpen()
+        providerLinks.unlink("unlinkProviderWithProof", linkId, proof)
+    }
+
+    /**
+     * `POST /api/v1/users/me/federation-links/native/start` (§38.1 rule 16) — begin a native link.
+     * Give [NativeProviderLinkStart.nonceSha256] to the provider's SDK, ask it for a new sign-in,
+     * and pass the ID token with `nonce` and `state` to [linkProviderIdTokenWithProof].
+     * [provider] is the provider's UUID or its `provider_slug`.
+     */
+    suspend fun startNativeProviderLink(provider: String): NativeProviderLinkStart {
+        ensureOpen()
+        return providerLinks.startNative(provider)
+    }
+
+    /**
+     * [linkProviderIdToken] with a [proof] of either kind and the [nonce] and [state] of
+     * [startNativeProviderLink] (§38.1 rules 15 and 16). [state] is left out when `null`.
+     */
+    suspend fun linkProviderIdTokenWithProof(
+        provider: String,
+        idToken: Sensitive<String>,
+        nonce: Sensitive<String>,
+        proof: LinkProof,
+        state: String? = null,
+    ): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.native("linkProviderIdTokenWithProof", provider, idToken, nonce, proof, state)
+    }
+
+    /**
+     * `POST /api/v1/auth/federation/link-offer` (§38.1 rule 17) — who the link offer of a refused
+     * provider sign-in ([io.axiam.sdk.errors.AuthzError.linkOffer]) would link. Needs no session,
+     * but the client that made the sign-in: its cookie jar holds the binding.
+     *
+     * Show [ProviderLinkOffer.externalAccount] and [ProviderLinkOffer.externalName] before you ask
+     * for a password. `401` with `reasonCode` `link_offer_invalid` when the offer is gone.
+     */
+    suspend fun getProviderLinkOffer(offer: Sensitive<String>): ProviderLinkOffer {
+        ensureOpen()
+        return providerLinks.offer(offer)
+    }
+
+    /** `POST /api/v1/auth/federation/link-offer/decline` (§38.1 rule 17) — needs no session. */
+    suspend fun declineProviderLinkOffer(offer: Sensitive<String>) {
+        ensureOpen()
+        providerLinks.declineOffer(offer)
+    }
+
+    /**
+     * `POST /api/v1/users/me/federation-links/offer/complete` (§38.1 rule 17) — link the offered
+     * provider to the account now signed in to this client.
+     *
+     * After an ordinary [login] made since the offer, [proof] is not needed. `403`
+     * `step_up_required` asks for one: with `reasonCode` `current_password` the password, without
+     * it a step-up token. `401` without a `reasonCode` is a wrong proof, and the offer can still be
+     * used; so it can after `409` `signed_in_to_another_account`. `401` `link_offer_invalid` ends it.
+     */
+    suspend fun acceptProviderLinkOffer(offer: Sensitive<String>, proof: LinkProof? = null): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.acceptOffer(offer, proof)
+    }
 
     // ---- §26 Pushed Authorization Requests (RFC 9126) --------------------
 

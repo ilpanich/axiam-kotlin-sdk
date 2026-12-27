@@ -19,6 +19,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When an `inherit` change finds the old assignment gone and the new one fails, the message says
   that the subject holds neither.
 
+### Added: provider linking without a password, and link offers (CONTRACT §38, contract 1.75)
+
+Additive; the released operations send the same requests.
+
+- **Step-up at a linked provider**: `startProviderLinkStepUp(linkId, redirectUri)` and
+  `completeProviderLinkStepUp(state, code)`. The token or the current password goes into the new type
+  `LinkProof` (`LinkProof.stepUpToken`, `LinkProof.password`) for `startProviderLinkWithProof`,
+  `unlinkProviderWithProof` and `linkProviderIdTokenWithProof`.
+- **Native attempts that start at the server**: `startNativeProviderLink(provider)`; pass its `nonce`
+  and `state` to `linkProviderIdTokenWithProof`.
+- **Link offers at sign-in**: `AuthzError.linkOffer` on the `409` of `ssoComplete`,
+  `ssoCompleteOauth2` and `ssoCompleteHandoff`; `getProviderLinkOffer`, `declineProviderLinkOffer` and
+  `acceptProviderLinkOffer(offer, proof?)`.
+- `MyProviderLinks` has `stepUp` and `firstPassword`, `LinkedProvider` has `canStepUp`; all optional.
+  The 1.7.1 constructors and `copy` functions stay for compiled callers.
+- `AuthzError.serverMessage` and `AuthError.reasonCode`. New types `ProviderLinkStepUp`,
+  `NativeProviderLinkStart`, `ProviderLinkOffer`.
+- An answer of a link operation that is not JSON is reported without the parser's own message, which
+  quotes the answer.
+
 ### Security: webhook signature v2 (CONTRACT §13, contract 1.75)
 
 - `AxiamWebhooks.verify` checks the `v2` signature, which covers the delivery id and the event type,

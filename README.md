@@ -66,6 +66,53 @@ the AXIAM console. Start and complete one browser link on the same `AxiamClient`
 is refreshed and replayed once after a `401`); `alreadyLinked = true` is a success,
 and `link.externalAccount` is always returned for the app to show.
 
+*An account without a password* (contract 1.75, rules 14 and 15). `stepUp` of `listMyProviderLinks()` says how the
+account confirms a change: `password`, `provider` or `unavailable`. With `provider`, sign in again at a linked
+provider whose `canStepUp` is `true` and use the token once, within five minutes:
+
+```kotlin
+val step = client.startProviderLinkStepUp(linkId, callbackUrl)
+// ... send the browser to step.authorizeUrl; at the callback compare `state` with step.state first ...
+val token = client.completeProviderLinkStepUp(step.state, code).stepUpToken
+client.startProviderLinkWithProof(providerId, callbackUrl, LinkProof.stepUpToken(token))
+```
+
+`LinkProof.password(...)` is the other proof; `unlinkProviderWithProof` and `linkProviderIdTokenWithProof` take one
+too. The SDK never chooses a proof or starts a step-up. A `403` is an `AuthzError` with `error` (`step_up_required`,
+`step_up_unavailable`), `reasonCode` and `serverMessage`. Whether an account without a password can set one by
+"forgot password" depends on its providers. Show the server's message, or use `firstPassword` of
+`listMyProviderLinks()`; do not add advice of your own.
+
+*Native link, new code* (rule 16). Call `startNativeProviderLink(provider)` first, give `nonceSha256` to the
+provider's SDK and ask it for a new sign-in, then
+`linkProviderIdTokenWithProof(provider, idToken, start.nonce, proof, start.state)`.
+
+*An address that already has an account* (contract 1.75, rules 17 and 18). A first provider sign-in whose address
+belongs to an account is refused with `409`, which may carry an offer to link the two. The person signs in to the
+account once, in the ordinary way, and accepts:
+
+```kotlin
+try {
+    client.ssoComplete(SsoCompleteParams(state, code))
+} catch (e: AuthzError) {
+    val token = e.linkOffer ?: throw e
+    val offer = client.getProviderLinkOffer(token)
+    // Show BOTH names before asking for a password. The offer does not say whether the account has one.
+    showProviderAccount(offer.providerName, offer.externalName, offer.externalAccount)
+    val login = client.login(offer.email, password)
+    if (login.mfaRequired) client.verifyMfa(login.challengeToken!!, totpCode)
+    client.acceptProviderLinkOffer(token) // or declineProviderLinkOffer(token)
+}
+```
+
+Use one `AxiamClient` for all of it. An offer lives fifteen minutes. `logout()` empties the cookie jar and with it
+the cookie the offer needs, so after `409` `signed_in_to_another_account` sign in as the other person without
+logging out; the offer can still be used. `401` with `reasonCode` `link_offer_invalid` means that it cannot; `401`
+without one is a wrong proof. A session from before the offer, or from a provider, needs a proof as second argument:
+on `403` `step_up_required` with `reasonCode` `current_password` send the password, without it a step-up token. SAML
+and Apple return to your callback page instead, with `error=account_exists`, `state` and `axiam_link_offer`: compare
+`state` before you use the offer. An offer, a step-up token and a nonce are `Sensitive` and are in no log or error.
+
 | SDK | Row 1 (browser link) | Row 3 (native link) | Row 2 (`users.invite_provider_link`) |
 |---|---|---|---|
 | Kotlin | MUST — implemented | MUST — implemented | MUST — implemented |
