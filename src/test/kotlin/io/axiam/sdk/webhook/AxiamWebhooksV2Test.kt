@@ -88,7 +88,7 @@ class AxiamWebhooksV2Test {
 
     @Test
     fun `every shared vector`() {
-        assertEquals(17, cases.size)
+        assertEquals(40, cases.size)
         cases.forEach(::run)
     }
 
@@ -135,5 +135,16 @@ class AxiamWebhooksV2Test {
         // Only a v2, and nothing to check it with.
         assertEquals(WebhookVerifyError.MalformedHeader, errorOf("$t$v2", null, null))
         assertEquals(WebhookVerifyError.MalformedHeader, errorOf("t=+1785700000,$v2", delivery, "user.created"))
+    }
+
+    @Test
+    fun `only ASCII hex is hex, and only spaces and tabs are removed`() {
+        val mixed = case("mixed")
+        val hex = mixed.text("signature_header")!!.substringAfter("v2=")
+        val fullWidth = hex.map { if (it in '0'..'9') '\uff10' + (it - '0') else it }.joinToString("")
+        assertEquals(WebhookVerifyError.SignatureMismatch, errorOf("t=1785700000,v2=$fullWidth", delivery, "user.created"))
+
+        assertEquals(WebhookVerifyResult.Success::class, verify(mixed, "\tt = 1785700000\t, v2 =\t$hex ")::class)
+        assertEquals(WebhookVerifyError.MalformedHeader, errorOf("\u00a0t=1785700000,v2=$hex", delivery, "user.created"))
     }
 }

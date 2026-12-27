@@ -29,14 +29,16 @@ import javax.crypto.spec.SecretKeySpec
  * where `<t>` is byte-identical to the `t=` field. `v2` covers the delivery id and the event
  * type; `v1` covers neither.
  *
- * Pass the `X-Axiam-Delivery` and `X-Axiam-Event` headers. When your AXIAM server is 1.75 or
+ * Pass the `X-Axiam-Delivery` and `X-Axiam-Event` headers. When your server is AXIAM 1.8.0 or
  * later, switch on `requireV2`: without it, somebody who captured a delivery can strip the new
  * signature and replay the body for up to five minutes under another delivery id.
  *
  * **Deduplication.** The SDK ships no store. The key is the webhook plus
- * [WebhookEvent.deliveryId], only from a result verified with `v2`; keep it at least as long as
- * the webhook retries and never less than 24 hours; mark it done after the work succeeded; never
- * key on the signature, `t` or the body. With a `v1` result there is no safe key.
+ * [WebhookEvent.deliveryId], only from a result verified with `v2`. Done: answer `2xx`. In progress:
+ * answer `503`, so that AXIAM sends it again. New: claim it atomically with a lease shorter than the
+ * retry time that remains, do the work, then mark it done and keep it at least as long as the webhook
+ * retries and never less than 24 hours; release it when the work failed. Never key on the signature,
+ * `t` or the body. With a `v1` result there is no safe key.
  */
 object AxiamWebhooks {
 
@@ -202,10 +204,11 @@ object AxiamWebhooks {
     )
 
     /**
-     * Parses `t=<value>,v1=<value>[,v1=…],v2=<value>[,v2=…]` (CONTRACT.md §13.3 rule 3):
-     * unknown keys are ignored for forward compatibility, but this returns `null` (malformed)
-     * unless there is EXACTLY one `t` (ASCII digits only) and AT LEAST one `v1` or `v2` — a
-     * header with nothing to check is a failure.
+     * Parses `t=<value>,v1=<value>[,v1=…],v2=<value>[,v2=…]` (CONTRACT.md §13.3 rule 3): an
+     * element without `=` is a key with an empty value, and unknown keys, the empty one included,
+     * are ignored. This returns `null` (malformed) unless there is EXACTLY one `t` (ASCII digits
+     * within a signed 64-bit integer) and AT LEAST one `v1` or `v2` — a header with nothing to
+     * check is a failure.
      */
     private fun parseSignatureHeader(header: String): ParsedHeader? {
         var timestampText: String? = null
@@ -214,12 +217,9 @@ object AxiamWebhooks {
         val v2 = mutableListOf<String>()
 
         for (rawPart in header.split(',')) {
-            val part = rawPart.trim()
-            if (part.isEmpty()) continue
-            val eq = part.indexOf('=')
-            if (eq <= 0) continue
-            val key = part.substring(0, eq).trim()
-            val value = part.substring(eq + 1).trim()
+            // Not trim(): it removes more than spaces and tabs.
+            val key = rawPart.substringBefore('=').trim(' ', '\t')
+            val value = rawPart.substringAfter('=', "").trim(' ', '\t')
             when (key) {
                 "t" -> {
                     timestampCount++
@@ -242,11 +242,14 @@ object AxiamWebhooks {
         if (hex.length % 2 != 0) return null
         val out = ByteArray(hex.length / 2)
         for (i in out.indices) {
-            val hi = Character.digit(hex[i * 2], 16)
-            val lo = Character.digit(hex[i * 2 + 1], 16)
+            val hi = hexDigit(hex[i * 2])
+            val lo = hexDigit(hex[i * 2 + 1])
             if (hi < 0 || lo < 0) return null
             out[i] = ((hi shl 4) or lo).toByte()
         }
         return out
     }
+
+    /** ASCII only: [Character.digit] also takes the digits of other scripts. */
+    private fun hexDigit(c: Char): Int = if (c.code < 0x80) Character.digit(c, 16) else -1
 }

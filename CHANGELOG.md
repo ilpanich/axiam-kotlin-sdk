@@ -48,15 +48,17 @@ Additive; the released operations send the same requests.
   `SignatureVersion`. The 1.7.1 `verify` signature and the 4-argument `WebhookEvent` constructor
   stay, so compiled callers keep working. A header with only `v2` is accepted.
 - **Behaviour changes:** `deliveryId` is no longer the unsigned header echoed back: after `v1` (every
-  server older than 1.75) it is `null`, and `eventType` is the body's `event` member. `eventHeader`
+  server older than AXIAM 1.8.0) it is `null`, and `eventType` is the body's `event` member. `eventHeader`
   is an input again, returned only after `v2`. `t` must be digits only, and a stale delivery is
-  reported as stale before its signature is checked.
-- An empty `v2=` counts as a `v2`: with both headers given it is refused, whatever `v1` says.
+  reported as stale before its signature is checked. Only ASCII hex is hex, and only spaces and tabs
+  are removed around an element, a key and a value.
+- An element without `=` is a key with an empty value: a second, bare `t` is refused, and a bare `v2` or
+  an empty `v2=` counts as a `v2`: with both headers given it is refused, whatever `v1` says.
 - After `v1`, `eventType` is `null` for AXIAM's user events, whose body has no `event`. Do not use
   the `X-Axiam-Event` header in its place.
 - Deduplicate on webhook plus `deliveryId` from a `v2` result only: claim it atomically with a short
   lease before the work, and extend it to at least 24 hours after the work succeeded.
-- Upgrade order: the server, then the SDK, pass the two headers, then switch `requireV2` on.
+- Upgrade order: the server (AXIAM 1.8.0 or later), then the SDK, pass the two headers, then switch `requireV2` on.
 
 ### Upgrade notes
 

@@ -1472,9 +1472,12 @@ AXIAM signs every delivery:
 `v2` covers the delivery id and the event type; `v1` covers neither. After a secret change the server
 signs with the new and the previous secret until the grace window ends.
 
-Pass the `X-Axiam-Delivery` and `X-Axiam-Event` headers. When your AXIAM server is 1.75 or later,
+Pass the `X-Axiam-Delivery` and `X-Axiam-Event` headers. When your server is AXIAM 1.8.0 or later,
 switch on `requireV2`: without it, somebody who captured a delivery can strip the new signature and
 replay the body for up to five minutes under another delivery id.
+
+A `v1` or `v2` value that is not hex of its length does not match, but it is present: with both headers
+given, a delivery whose only `v2` is malformed is refused even beside a good `v1`.
 
 `io.axiam.sdk.webhook.AxiamWebhooks.verify(...)` checks the freshness window (default 300 s, both
 directions) and compares in constant time. It returns a sealed `WebhookVerifyResult` —
@@ -1499,7 +1502,7 @@ suspend fun handleWebhook(call: ApplicationCall, rawBody: ByteArray) {
         body = rawBody,
         deliveryHeader = call.request.headers["X-Axiam-Delivery"],
         eventHeader = call.request.headers["X-Axiam-Event"],
-        requireV2 = true, // server 1.75 or later
+        requireV2 = true, // AXIAM 1.8.0 or later
     )
     when (result) {
         is WebhookVerifyResult.Success -> {
@@ -1512,8 +1515,9 @@ suspend fun handleWebhook(call: ApplicationCall, rawBody: ByteArray) {
                 handle(event)
                 return call.respond(HttpStatusCode.OK)
             }
-            // One atomic step: set if absent, with a lease longer than the work takes.
-            when (seen.claim(key, Duration.ofMinutes(5))) {
+            // One atomic step: set if absent, with a lease that is longer than the work takes and
+            // shorter than the retry time that remains.
+            when (seen.claim(key, Duration.ofMinutes(1))) {
                 Claim.DONE -> return call.respond(HttpStatusCode.OK)
                 Claim.IN_PROGRESS -> return call.respond(HttpStatusCode.ServiceUnavailable) // AXIAM retries
                 Claim.CLAIMED -> Unit
@@ -1534,14 +1538,18 @@ suspend fun handleWebhook(call: ApplicationCall, rawBody: ByteArray) {
 
 **Deduplication.** The SDK ships no store. The key is the webhook plus `deliveryId`, only from a
 result verified with `v2`; keep it at least as long as the webhook retries and never less than
-24 hours. Claim the key in one atomic step before the work (set if absent, with a short lease, for
-example Redis `SET key value NX EX 300`), mark it done after the work succeeded and release it when the
-work failed: a separate read and write lets two concurrent deliveries both run. The `seen` store and
+24 hours. A key that is done is answered `2xx`. One that is in progress is answered `503`, so that
+AXIAM sends the delivery again: a `2xx` there loses the event if the first copy fails. A new one is
+claimed in one atomic step before the work (set if absent, with a short lease, for example Redis
+`SET key value NX EX 60`), marked done after the work succeeded and released when the work failed: a
+separate read and write lets two concurrent deliveries both run. The lease is **shorter than the retry
+time that remains**, or a crash during the work loses the event: AXIAM retries at most
+`retry_policy.max_retries` times (default 5, may be 0). The `seen` store and
 its `Claim` result above are your code. Never key on the signature, `t` or the body. With a
 `v1` result there is no safe key (`deliveryId` is `null`). Give each webhook its own secret.
 
 After `v1`, `eventType` is the body's `event` member; an unsigned header value is never returned.
-AXIAM's user events have no such member, so expect `null` for them from a server older than 1.75, and
+AXIAM's user events have no such member, so expect `null` for them from a server older than AXIAM 1.8.0, and
 do not read the `X-Axiam-Event` header in its place: nothing signs it. Upgrade the server first.
 
 ## Reactors — AMQP extension actors (`io.axiam.sdk.reactor`, §22)
