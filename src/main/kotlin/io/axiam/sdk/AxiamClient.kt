@@ -903,7 +903,7 @@ class AxiamClient private constructor(
     private suspend fun login(email: String, password: String, signIn: SignIn): LoginResult {
         onCredentialChange()
         val body = buildJsonObject {
-            put("tenant_slug", tenantId)
+            putConfiguredTenant()
             session.configuredOrgId()?.let { put("org_id", it.toString()) }
                 ?: session.configuredOrgSlug()?.let { put("org_slug", it) }
             put("username_or_email", email)
@@ -1505,6 +1505,11 @@ class AxiamClient private constructor(
         }
     }
 
+    /** The configured tenant: a UUID goes as `tenant_id`, anything else as `tenant_slug`. */
+    private fun JsonObjectBuilder.putConfiguredTenant() {
+        put(if (UUID_FORM.matches(tenantId)) "tenant_id" else "tenant_slug", tenantId)
+    }
+
     /**
      * The tenant/org fields every OPAQUE request carries, plus whatever the
      * caller adds.
@@ -1521,7 +1526,7 @@ class AxiamClient private constructor(
     ): JsonObject =
         buildJsonObject {
             if (principalTenant == null) {
-                put("tenant_slug", tenantId)
+                putConfiguredTenant()
             } else {
                 // §5.2.2 rule 2: name the principal tenant by id, and do NOT also
                 // send the slug. A slug naming the acting tenant would out-vote
@@ -2725,10 +2730,11 @@ class AxiamClient private constructor(
             )
         }
         val tenantUuid = workspace?.tenantId
-        if (tenantUuid != null) {
-            put("tenant_id", tenantUuid.toString())
-        } else {
-            put("tenant_slug", workspace?.tenantSlug ?: tenantId)
+        val tenantSlug = workspace?.tenantSlug
+        when {
+            tenantUuid != null -> put("tenant_id", tenantUuid.toString())
+            tenantSlug != null -> put("tenant_slug", tenantSlug)
+            else -> putConfiguredTenant()
         }
     }
 
@@ -2918,8 +2924,10 @@ class AxiamClient private constructor(
             (request.orgSlug ?: session.configuredOrgSlug())?.let { put("org_slug", it) }
             if (request.tenantId != null) {
                 put("tenant_id", request.tenantId.toString())
+            } else if (request.tenantSlug != null) {
+                put("tenant_slug", request.tenantSlug)
             } else {
-                put("tenant_slug", request.tenantSlug ?: tenantId)
+                putConfiguredTenant()
             }
         }
         postExpectingNoContent(RESET_PATH, body, "requestPasswordReset", replayable = true)
@@ -3850,6 +3858,7 @@ class AxiamClient private constructor(
     }
 
     companion object {
+        private val UUID_FORM = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         /**
          * The header an organization-level principal names its acting tenant in
          * — CONTRACT.md §5.2 rule 1. Distinct from `X-Tenant-ID` (§5 rule 2,
