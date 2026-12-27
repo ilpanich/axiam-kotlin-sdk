@@ -913,8 +913,8 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             } catch (e: RuntimeException) {
                 failed(
                     if (e is ConflictError && op.holdsRole) {
-                        "${e.message} -- giving a subject one role on several scopes needs an AXIAM " +
-                            "server implementing contract 1.75"
+                        "${e.message} -- giving a subject one role on several scopes needs " +
+                            "AXIAM 1.8.0 or later"
                     } else {
                         e.message
                     },

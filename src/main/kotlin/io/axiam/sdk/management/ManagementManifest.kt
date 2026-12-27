@@ -60,8 +60,8 @@ data class ManagementManifest(
      * `false`).
      *
      * One subject may hold one role on several scopes: repeat the role with a different
-     * resource, tenant-wide counting as a scope of its own (contract 1.75; moving or adding a
-     * scope needs an AXIAM server implementing it). The scopes listed for a subject and role are
+     * resource, tenant-wide counting as a scope of its own (moving or adding a
+     * scope needs AXIAM 1.8.0 or later). The scopes listed for a subject and role are
      * the **complete** list: `apply` removes an assignment of that role on any other scope, so run
      * `plan` first and read its `REMOVE` entries. A role a subject's list does not name is left
      * alone.

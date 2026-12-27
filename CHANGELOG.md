@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed: a manifest `apply` treats a `404` on an unassign as removed
 
-- A 1.75 server answers `404` when a role is unassigned on a scope the subject does not hold it on.
+- AXIAM 1.8.0 answers `404` when a role is unassigned on a scope the subject does not hold it on.
   `manifest().apply` counts that as removed, for a remove and for the first half of an `inherit`
   change, and goes on; other errors are reported as before. A direct `roles().unassignFrom*` call
   still throws `NotFoundError`.
@@ -86,7 +86,7 @@ Additive; the released operations send the same requests.
   `ApplyReport.Status.REMOVED` (**source break** for an exhaustive `when`).
   **Upgrade notes:** `apply` now removes assignments the manifest does not list, for each role it
   names for a subject, so run `plan` first and read the `REMOVE` entries. Moving a role, or adding a
-  second scope, needs an AXIAM server implementing contract 1.75 (an older one answers `409` and the
+  second scope, needs AXIAM 1.8.0 or later (an older server answers `409` and the
   old assignment stays). Manifest refusals are now `ValidationError`, a subtype of the
   `NetworkError` thrown before.
 - Post-quantum key exchange (PQ-1, §6.2 rule 7): REST and AMQP list `SecP256r1MLKEM768` and

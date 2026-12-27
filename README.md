@@ -47,7 +47,10 @@ as `suspend` functions on the same `AxiamClient`.
 no body and no `Content-Type` when it is `null` (the pre-1.74 overloads are kept); `mfaConfirm(totpCode,
 currentPassword)` and `webauthnRegisterFinish(…, currentPassword)` add an optional password, omitted from the body
 when `null`. None of these requests is re-sent by a refresh after its `401`. (b) `users.listLockReports` /
-`getLockReport` / `resolveLockReport` and their models, with open enumerations. (d) `users.listRoles` answers
+`getLockReport` / `resolveLockReport` and their models, with open enumerations; `users.update` (also to
+`PendingVerification`) and `users.unlock` answer `409` while a report is open. After resolving one, read
+`accountStatus` of the answer: an account that was `Inactive` or `Locked` before keeps that status, so do not take
+`Active` for granted. (d) `users.listRoles` answers
 `UserRoleAssignment` (`source`, `groupId`, `groupName`). (e) `federation.oidcAuthorize` takes
 `currentPassword` and returns the server's `state`; `oidcCallback` returns `externalAccount`.
 
@@ -593,7 +596,7 @@ val pq = client.postQuantumKexAvailable()   // PostQuantumKexAvailability(rest =
 
 There is no gRPC transport in this SDK, so there is no `grpc` answer.
 
-**Further hybrid groups (§6.2 rule 7, contract 1.75 draft).** Behind `X25519MLKEM768` the SDK lists
+**Further hybrid groups (§6.2 rule 7, contract 1.75).** Behind `X25519MLKEM768` the SDK lists
 `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`, for a peer limited to the NIST curves, on REST and AMQP wherever the
 running JDK's JSSE has them. JDK 17, 21 and 25.0.5 have neither, so this is not verified against a real JDK that
 does, including which key shares that JDK sends. The pure ML-KEM groups are never offered. This is no claim of FIPS
@@ -1055,6 +1058,11 @@ val pushed = client.oidcPar(OidcParParams(request, redirectUri, idpHint = "corp-
 The value is a provider UUID, slug or branded kind name, passed on untouched (only an empty value or one over
 256 bytes is refused, with a `ValidationError`). The server ignores a hint it cannot resolve. There is no
 `kc_idp_hint`.
+
+For a client registered `honour`, a request with `prompt=login`, `consent` or `select_account`, or with
+`max_age=0`, is completed only in the browser that started it and after the interaction took place;
+otherwise the callback gets `login_required`. Do not repeat it automatically, and never add
+`axiam_login_hop` or `axiam_consent_hop`: those are the server's own parameters.
 
 ### The caller owns all login state (§12.3 rule 1)
 
@@ -1923,6 +1931,9 @@ response carries — the tenant's `opaque_mode` — and by nothing else:
 | `required` | `AuthError`; nothing is retried |
 | unrecognised, or **absent** (a server older than the field) | as `required` — it fails closed |
 
+Under `optional`, one mistyped password of a user who has a record counts as **two** failed attempts at
+the server: the OPAQUE exchange, then the password sign-in.
+
 The retry under `optional` is not a courtesy: every account has no registration
 record the moment an operator enables OPAQUE and acquires one only when its
 password is next set, so an SDK that treated the failed exchange as final would
@@ -2499,7 +2510,8 @@ Eight things worth knowing:
   (§27.11). `Tenant.kind` is `null` on a row written before organization scope existed — read it as
   `standard`. `MtlsTrustAnchorResponse.trustedAnchors` is `null` when nothing was reloaded, which is
   *not* zero: "the listener trusts no CAs" and "there was no listener to ask" are different states,
-  and only one is a problem. `Certificate.boundServiceAccountId` is resolved by
+  and only one is a problem. `restartRequired` can be `true` beside a number, so do not derive one
+  from the other. `Certificate.boundServiceAccountId` is resolved by
   `certificates().list()` and `null` on `get`; the SDK does not issue a second request to fill it in.
 
   Generated enums also gained an `UNKNOWN` constant, decoded through a hand-rolled `KSerializer`.
@@ -2590,7 +2602,7 @@ it. A new assignment carries the `tenant_scope` the subject's other assignments 
 if they differ, `plan` throws `ValidationError`. In an organization's scope, a first assignment sends
 none and reaches every tenant of the organization.
 
-**Moving a role, or giving it a second scope, needs an AXIAM server implementing contract 1.75.**
+**Moving a role, or giving it a second scope, needs AXIAM 1.8.0 or later.**
 An older server answers the new assignment with `409`: `apply` stops there and the old assignment
 stays.
 
@@ -2628,7 +2640,7 @@ calls, the subject holds neither until the next `apply`; losing a role with a `d
 access. Two resources of one name under one parent are refused when the manifest is built.
 
 AXIAM's own `404` on an unassign (its body says `"error": "not_found"`) means the assignment is
-already gone (a 1.75 server answers it for a scope the subject does not hold the role on): `apply`
+already gone (AXIAM 1.8.0 answers it for a scope the subject does not hold the role on): `apply`
 counts it as removed and goes on, and restores nothing it did not remove. Any other `404`, a
 gateway's for example, fails the step. When the assignment was already gone and the new one of an
 `inherit` change fails, the message says that the subject holds neither. The response does not tell an unknown role or subject apart from that,
@@ -2784,7 +2796,8 @@ generated like the rest of §27; the tenant in their paths defaults from the cli
 client.directory.update(UpdateDirectoryConfig(groupFilter = JsonNullable.Null))
 
 // §27.15 note 8: the same for the ten clearable federation members. This clears the metadata
-// signing certificate, sets the metadata URL, and leaves every other member as stored.
+// signing certificate, sets the metadata URL, and leaves every other member as stored. Setting or
+// clearing `appleTeamId` and `appleKeyId` needs `clientSecret` in the same request (400 otherwise).
 client.federation.updateConfig(
     configId,
     UpdateFederationConfigRequest(

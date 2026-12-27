@@ -88,7 +88,7 @@ class ManifestAdditionsTest {
         var unassignGone = false
         /** The body of that 404; the server's own by default. */
         var goneBody = OWN_404
-        /** A pre-1.75 server: one assignment per (subject, role). */
+        /** AXIAM 1.7.1 and earlier: one assignment per (subject, role). */
         var oneScopePerRole = false
 
         fun seedResource(name: String, metadata: JsonObject = JsonObject(emptyMap()), resourceType: String = "site"): UUID {
@@ -835,12 +835,12 @@ class ManifestAdditionsTest {
         val at = mark()
         val report = client.management().manifest().apply(manifest)
 
-        assertTrue(report.failure!!.outcome.message!!.contains("1.75"), report.failure!!.outcome.message!!)
+        assertTrue(report.failure!!.outcome.message!!.contains("AXIAM 1.8.0 or later"), report.failure!!.outcome.message!!)
         assertEquals(listOf("POST"), bindingWrites(at).map { it.method }, "no unassign")
         assertEquals(listOf(a), tenant.assignments.map { it.resourceId })
     }
 
-    // S2-R6: a 1.75 server answers 404 for a role the subject does not hold on that scope. For
+    // S2-R6: AXIAM 1.8.0 answers 404 for a role the subject does not hold on that scope. For
     // apply that is "already removed": the step is done and the run goes on.
 
     @Test

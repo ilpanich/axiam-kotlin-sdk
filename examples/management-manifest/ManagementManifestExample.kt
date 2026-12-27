@@ -18,8 +18,8 @@ import kotlinx.coroutines.runBlocking
  * The one exception is a role binding (§27.6.1, contract 1.75). The scopes
  * listed for a subject and role are the complete list, so an assignment of that
  * role on any other scope is removed. Run without `--apply` first and read the
- * `REMOVE` lines. Several scopes for one role need an AXIAM server implementing
- * contract 1.75.
+ * `REMOVE` lines. Several scopes for one role need AXIAM 1.8.0 or
+ * later.
  *
  * Run: `AXIAM_BASE_URL=... AXIAM_TENANT=... AXIAM_ADMIN=... AXIAM_ADMIN_PASSWORD=...
  * ./gradlew runManagementManifestExample --args="--apply"`
