@@ -65,6 +65,8 @@ class SessionRulesTest {
         const val USERS = "/api/v1/users"
         const val CHECK = "/api/v1/authz/check"
         const val TOKEN = "/oauth2/token"
+        const val OPAQUE_START = "{\"opaque_session\":\"o\",\"ke2\":\"6b6532\",\"ksf\":\"argon2id\"," +
+            "\"memory_kib\":19456,\"iterations\":2,\"parallelism\":1}"
 
         fun token(who: String, ttl: Long = 900): String {
             val enc = Base64.getUrlEncoder().withoutPadding()
@@ -265,6 +267,58 @@ class SessionRulesTest {
         assertEquals(null, failureOf(older))
         run { client.management().users().listAll() }
         assertEquals("a", subjectSent())
+    }
+
+    @Test
+    fun aChallengeThatArrivesAfterALaterSignInWasAdoptedIsNotReturned() {
+        val challenges = listOf(
+            MockResponse().setResponseCode(202).setBody("{\"mfa_required\":true,\"challenge_token\":\"late\"}"),
+            MockResponse().setResponseCode(403).setBody("{\"mfa_setup_required\":true,\"setup_token\":\"late\"}"),
+        )
+        installFakeOpaque()
+        try {
+            val signIns = listOf<Pair<String, suspend () -> Any>>(
+                LOGIN to { client.login("a@example.com", "pw") },
+                "/api/v1/auth/opaque/login/finish" to { client.loginOpaque("a@example.com", "pw".toCharArray()) },
+            )
+            for ((path, signIn) in signIns) {
+                for (challenge in challenges) {
+                    server.answerOnce("/api/v1/auth/opaque/login/start", MockResponse().setBody(OPAQUE_START))
+                    val gate = server.hold(path)
+                    gate.answer = challenge
+                    val older = bg { signIn() }
+                    gate.await()
+                    run { client.login("b@example.com", "pw") }
+                    gate.released.countDown()
+
+                    assertTrue(failureOf(older) is AuthError, "$path ${failureOf(older)}")
+                    run { client.management().users().listAll() }
+                    assertEquals("b", subjectSent(), path)
+                    server.forgetQueued()
+                }
+            }
+        } finally {
+            resetOpaque()
+        }
+    }
+
+    /** §25.2 rule 1 for the OPAQUE login. */
+    @Test
+    fun anOpaqueLoginThatNeedsMfaSetupIsAnOutcomeNotARefusal() {
+        installFakeOpaque()
+        try {
+            server.answerOnce("/api/v1/auth/opaque/login/start", MockResponse().setBody(OPAQUE_START))
+            server.answerOnce(
+                "/api/v1/auth/opaque/login/finish",
+                MockResponse().setResponseCode(403)
+                    .setBody("{\"mfa_setup_required\":true,\"setup_token\":\"st\"}"),
+            )
+            val result = run { client.loginOpaque("a@example.com", "pw".toCharArray()) }
+            assertTrue(result.mfaSetupRequired)
+            assertEquals("st", result.setupToken?.expose())
+        } finally {
+            resetOpaque()
+        }
     }
 
     // ---- rule a with a two-step sign-in ----

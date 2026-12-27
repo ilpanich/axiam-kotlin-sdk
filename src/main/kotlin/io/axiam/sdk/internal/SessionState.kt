@@ -201,6 +201,18 @@ class SessionState(
         }
     }
 
+    /** Throws once a logout or close, or the adoption of a later sign-in, has overtaken [signIn]. */
+    internal fun requireNotOvertaken(signIn: SignIn) {
+        synchronized(commitLock) {
+            requireNotEnded(signIn)
+            if (signIn.order < lastAdopted) {
+                throw AuthError(
+                    "a sign-in started after this one has already signed in; nothing was signed in by this one",
+                )
+            }
+        }
+    }
+
     private fun requireNotEnded(signIn: SignIn) {
         synchronized(commitLock) {
             if (signIn.endings != endings) {
@@ -221,12 +233,7 @@ class SessionState(
      */
     internal fun adopt(signIn: SignIn, adoptedDeviceToken: String? = null, record: () -> Unit = {}) {
         synchronized(commitLock) {
-            requireNotEnded(signIn)
-            if (signIn.order < lastAdopted) {
-                throw AuthError(
-                    "a sign-in started after this one has already signed in; nothing was signed in by this one",
-                )
-            }
+            requireNotOvertaken(signIn)
             // rule l: an answer that carries no session replaces none
             if (adoptedDeviceToken == null && !signIn.hasLiveAccessCookie()) {
                 throw AuthError("the sign-in was answered without an access token; nothing was signed in")
@@ -236,10 +243,7 @@ class SessionState(
             generation++
             val store = cookieManager.cookieStore
             store.cookies.toList()
-                .filter {
-                    it.name == ACCESS_COOKIE || it.name == REFRESH_COOKIE || it.name == "axiam_csrf" ||
-                        it.name.startsWith("axiam_op")
-                }
+                .filter { it.name in SESSION_COOKIES || it.name.startsWith("axiam_op") }
                 .forEach { store.remove(null, it) }
             signIn.url?.let { okhttp3.JavaNetCookieJar(cookieManager).saveFromResponse(it, signIn.cookies) }
             csrf.set(signIn.csrfToken)
@@ -293,6 +297,18 @@ class SessionState(
         departure
     }
 
+    /** [request] without the access, refresh and CSRF cookies the jar attached; any other stays. */
+    private fun withoutSessionCookies(request: okhttp3.Request): okhttp3.Request {
+        val kept = request.header("Cookie")?.split("; ")
+            ?.filterNot { it.substringBefore('=') in SESSION_COOKIES } ?: return request
+        val builder = request.newBuilder()
+        return if (kept.isEmpty()) {
+            builder.removeHeader("Cookie").build()
+        } else {
+            builder.header("Cookie", kept.joinToString("; ")).build()
+        }
+    }
+
     /**
      * The network interceptor behind CONTRACT.md §9 rule 8, and the only writer of the jar (the
      * client's cookie handler is read-only). It runs below OkHttp's cookie handling: a request that
@@ -320,7 +336,7 @@ class SessionState(
         }
 
         val response = try {
-            chain.proceed(request)
+            chain.proceed(if (signIn != null) withoutSessionCookies(request) else request)
         } catch (e: Exception) {
             if (attempt != null) {
                 settled(attempt)
@@ -584,6 +600,7 @@ class SessionState(
     companion object {
         internal const val ACCESS_COOKIE = "axiam_access"
         internal const val REFRESH_COOKIE = "axiam_refresh"
+        private val SESSION_COOKIES = setOf(ACCESS_COOKIE, REFRESH_COOKIE, "axiam_csrf")
         internal const val LOGOUT_PATH = "/api/v1/auth/logout"
 
         /** The refresh path; special-cased so a refresh cannot nest. */

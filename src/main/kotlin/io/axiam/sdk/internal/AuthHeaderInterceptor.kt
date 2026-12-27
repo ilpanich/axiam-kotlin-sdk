@@ -72,7 +72,8 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
 
         if (sameHost) {
             builder.header("X-Tenant-ID", session.tenantId())
-            if (!credentialFree) {
+            // §9 rule 10: a sign-in carries nothing of the session before it
+            if (!credentialFree && original.tag(SignIn::class.java) == null) {
                 // CONTRACT.md §6.1 rule 6: an adopted device token is a BEARER
                 // credential, never a cookie, and rides ALONE — no CSRF
                 // forwarding (there is no fresh one to forward; the response

@@ -14,6 +14,7 @@ import io.axiam.sdk.oidc.OidcTestKit
 import io.axiam.sdk.oidc.SsoCompleteHandoffParams
 import io.axiam.sdk.oidc.SsoCompleteOauth2Params
 import io.axiam.sdk.oidc.SsoCompleteParams
+import io.axiam.sdk.oidc.SsoStartParams
 import io.axiam.sdk.opaque.installFakeOpaque
 import io.axiam.sdk.opaque.resetOpaque
 import io.axiam.sdk.telemetry.TelemetryEvent
@@ -727,6 +728,62 @@ class SessionMatrixTest {
                 if (logout) assertNoCredential(client) else assertSignedInAs(client, Kind.PASSWORD, "b")
                 client.close()
             }
+        }
+    }
+
+    // ---- a sign-in carries nothing of the session before it (contract 9 rule 10) ----
+
+    @Test
+    fun aSignInSendsNothingOfThePreviousSession() {
+        val leaks = mutableListOf<String>()
+        for (kind in Kind.entries) {
+            val client = signedInAsA(kind)
+            server.answerOnce(
+                "/api/v1/auth/federation/oidc/start",
+                MockResponse().addHeader("Set-Cookie", "axiam_fed_bind=bound; HttpOnly; SameSite=Strict; Path=/")
+                    .setBody("{\"authorize_url\":\"https://idp.example/\",\"state\":\"s\",\"expires_in_secs\":600}"),
+            )
+            run { client.ssoStart(SsoStartParams(ORG, "https://app.example/cb")) }
+            server.requests.clear()
+            signInAsB(client, kind)
+
+            assertEquals(1, server.count(kind.path))
+            for (sent in server.requests) { // OPAQUE makes two
+                val cookie = sent.getHeader("Cookie").orEmpty()
+                if (sent.getHeader("Authorization") != null || sent.getHeader("X-CSRF-Token") != null ||
+                    Regex("axiam_(access|refresh|csrf)=").containsMatchIn(cookie)
+                ) {
+                    leaks += "${kind.name} ${sent.path}"
+                }
+                if (kind.name.startsWith("SSO")) assertEquals("axiam_fed_bind=bound", cookie, kind.name)
+            }
+            client.close()
+        }
+        assertEquals(emptyList<String>(), leaks)
+    }
+
+    /** Tests 21 and 23 for the one bearer credential this SDK adopts, the device token. */
+    @Test
+    fun aDeviceTokenAdoptedAfterAPasswordLoginRidesAloneAndNeverAfterItsEnd() {
+        val ends = listOf<suspend (AxiamClient) -> Unit>(
+            { it.logout() },
+            { it.close() },
+            { server.who = "b"; it.login("b@example.com", "pw") },
+        )
+        for (end in ends) {
+            val client = signedInAsA(Kind.DEVICE)
+            signInAsB(client, Kind.DEVICE)
+            run { client.management().users().listAll() }
+            val sent = server.last(USERS)
+            assertEquals("Bearer device-token", sent.getHeader("Authorization"))
+            assertNull(sent.getHeader("Cookie"))
+            assertNull(sent.getHeader("X-CSRF-Token"))
+
+            server.requests.clear()
+            run { end(client) }
+            runCatching { run { client.management().users().listAll() } }
+            assertTrue(server.requests.none { it.getHeader("Authorization") == "Bearer device-token" })
+            assertEquals(0, server.count(LOGOUT))
         }
     }
 

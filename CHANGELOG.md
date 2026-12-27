@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: what a sign-in sends, and what a late or an OPAQUE one answers (contract 1.75)
+
+- **A sign-in no longer sends the previous session**: its access, refresh and CSRF cookies, bearer token and
+  `X-CSRF-Token` stay behind. The provider sign-in's binding cookie is still sent.
+- **A late challenge is refused**: an MFA challenge or a required MFA setup that answers a `login` or
+  `loginOpaque` after a logout, or after a later sign-in was adopted, is an `AuthError`.
+- **`loginOpaque` returns `mfaSetupRequired` with the `setupToken`**, as `login` does, when the tenant requires
+  MFA and the account has none. It threw `AuthzError`, and the token was lost.
+
 ### Added: contract 1.75 management surface, and the end user's address on a token exchange
 
 Vendors `CONTRACT.md` 1.75 with its `openapi.json` and `management-registry.json` (207 operations).

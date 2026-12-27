@@ -913,6 +913,7 @@ class AxiamClient private constructor(
             when (response.code) {
                 200 -> return adoptLogin(signIn, response)
                 202 -> {
+                    session.requireNotOvertaken(signIn)
                     val wire = readJson(response)
                     val challenge = wire["challenge_token"]?.jsonPrimitive?.content ?: ""
                     return LoginResult(mfaRequired = true, challengeToken = Sensitive.of(challenge))
@@ -932,6 +933,7 @@ class AxiamClient private constructor(
                     // than becoming a parse failure.
                     val setupToken = readSetupToken(response)
                     if (setupToken != null) {
+                        session.requireNotOvertaken(signIn)
                         return LoginResult(
                             mfaRequired = false,
                             mfaSetupRequired = true,
@@ -1306,6 +1308,7 @@ class AxiamClient private constructor(
                     put("ke1", exchange.ke1)
                 },
                 "login/start",
+                signIn = signIn,
             )
 
             val ke2 = started["ke2"]?.jsonPrimitive?.contentOrNull
@@ -1334,6 +1337,12 @@ class AxiamClient private constructor(
                 put("ke3", ke3)
             }
             postSignIn(OPAQUE_LOGIN_FINISH_PATH, body, signIn).use { response ->
+                // §25.2 rule 1: the same outcome as in login, not a refusal.
+                val setupToken = if (response.code == 403) readSetupToken(response) else null
+                if (setupToken != null) {
+                    session.requireNotOvertaken(signIn)
+                    return LoginResult(mfaRequired = false, mfaSetupRequired = true, setupToken = setupToken)
+                }
                 if (response.code != 200 && response.code != 202) {
                     throw ErrorMapper.fromHttpStatus(
                         response.code,
@@ -1342,6 +1351,7 @@ class AxiamClient private constructor(
                     )
                 }
                 if (response.code == 202) {
+                    session.requireNotOvertaken(signIn)
                     val token = readJson(response)["challenge_token"]?.jsonPrimitive?.content ?: ""
                     return LoginResult(mfaRequired = true, challengeToken = Sensitive.of(token))
                 }
@@ -1474,8 +1484,14 @@ class AxiamClient private constructor(
         body: JsonObject,
         what: String,
         replayable: Boolean = false,
+        signIn: SignIn? = null,
     ): JsonObject {
-        (if (replayable) postReplayable(path, body) else postJson(path, body)).use { response ->
+        val sent = when {
+            signIn != null -> postSignIn(path, body, signIn)
+            replayable -> postReplayable(path, body)
+            else -> postJson(path, body)
+        }
+        sent.use { response ->
             if (response.code == 404) {
                 throw NetworkError(
                     "OPAQUE: this tenant does not offer OPAQUE " +
@@ -2345,7 +2361,6 @@ class AxiamClient private constructor(
     /**
      * `POST /api/v1/auth/webauthn/register/finish` (CONTRACT.md §24.1) — hand
      * the authenticator's answer back and store the credential.
-     *
      * [response] is the platform's own response JSON, **verbatim** (§24.6a
      * rule 2): `registrationResponseJson` from Android's Credential Manager, or
      * `credential.toJSON()` from a browser. It reaches the wire byte for byte,
@@ -2734,7 +2749,6 @@ class AxiamClient private constructor(
     /**
      * `POST /api/v1/auth/mfa/confirm` (CONTRACT.md §25.1) — activate the factor
      * [mfaEnroll] offered. Returns whether MFA is now enabled.
-     *
      * Sends no `current_password`: right for the account's **first** factor (or an
      * account whose password a directory holds). Once the account has a confirmed factor
      * the server answers `400 validation_error` without one (contract 1.74, §5.2 rule 4) —
