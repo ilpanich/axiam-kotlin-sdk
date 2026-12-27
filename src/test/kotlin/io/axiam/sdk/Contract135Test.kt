@@ -1,6 +1,7 @@
 package io.axiam.sdk
 
 import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.management.ManagementSupport
 import io.axiam.sdk.management.models.AssignRoleToGroupRequest
 import io.axiam.sdk.management.models.AssignRoleToServiceAccountRequest
@@ -265,26 +266,43 @@ class Contract135Test {
     // -----------------------------------------------------------------
 
     @Test
-    @DisplayName("§5.2.3 rule 1: an empty tenant_scope never reaches the wire")
-    fun anEmptyTenantScopeNeverReachesTheWire() {
-        // `[]` is refused with 400, and an empty list is what building the field
-        // from a filtered collection produces for "no tenants named", so both
-        // spellings of absent must travel the same way: by not appearing.
-        val userId = UUID.fromString("77777777-7777-4777-8777-777777777777")
-
-        val omitted = encode(
-            AssignRoleToUserRequest.serializer(),
-            AssignRoleToUserRequest(userId = userId),
-        )
-        val empty = encode(
-            AssignRoleToUserRequest.serializer(),
-            AssignRoleToUserRequest(userId = userId, tenantScope = emptyList()),
-        )
-
-        assertNull(omitted["tenant_scope"])
-        assertNull(empty["tenant_scope"])
-        // ...and the rest of the body is untouched by the removal.
-        assertEquals(userId.toString(), empty["user_id"]?.jsonPrimitive?.content)
+    @DisplayName("§5.2.3 rule 1: an empty tenant_scope is refused, and nothing is sent")
+    fun anEmptyTenantScopeIsRefusedAndNothingIsSent() {
+        // Leaving the member out would assign the role for every tenant.
+        val role = UUID.fromString("66666666-6666-4666-8666-666666666666")
+        val id = UUID.fromString("77777777-7777-4777-8777-777777777777")
+        server.dispatcher = ScopedServer("""{"tenant_id":"$ACTING_TENANT"}""")
+        runBlocking {
+            TestSupport.clientFor(server).use { client ->
+                client.login("alice@example.com", PASSWORD_TEXT)
+                val sent = server.requestCount
+                val calls: List<suspend () -> Unit> = listOf(
+                    {
+                        client.management().roles().assignToUser(
+                            role,
+                            AssignRoleToUserRequest(userId = id, tenantScope = emptyList()),
+                        )
+                    },
+                    {
+                        client.management().roles().assignToGroup(
+                            role,
+                            AssignRoleToGroupRequest(groupId = id, tenantScope = emptyList()),
+                        )
+                    },
+                    {
+                        client.management().roles().assignToServiceAccount(
+                            role,
+                            AssignRoleToServiceAccountRequest(serviceAccountId = id, tenantScope = emptyList()),
+                        )
+                    },
+                )
+                for (call in calls) {
+                    val refused = assertThrows<ValidationError> { runBlocking { call() } }
+                    assertTrue(refused.message.orEmpty().contains("tenant_scope"))
+                }
+                assertEquals(sent, server.requestCount)
+            }
+        }
     }
 
     @Test

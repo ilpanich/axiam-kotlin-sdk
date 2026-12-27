@@ -259,6 +259,9 @@ CALL_SITE_NOTES: dict[str, str] = {
 # in the hand-written `ManagementChecks` taking the operation name and the body.
 PRECHECKS: dict[str, str] = {
     "saml.parse_sp_metadata": "parseSpMetadataExactlyOne",
+    "roles.assign_to_user": "tenantScopeNotEmpty",
+    "roles.assign_to_group": "tenantScopeNotEmpty",
+    "roles.assign_to_service_account": "tenantScopeNotEmpty",
 }
 
 # Operations whose registry body is `untyped` (the spec's nullable
@@ -2003,7 +2006,7 @@ def emit_test() -> str:
             lines.append(f'        mount("{op["method"]}", "{route}", '
                          f'{op["response"]["status"]}, body)')
             if shape == "unit":
-                lines.append(f"        {call}")
+                lines.append(f"        assertEquals(Unit, {call})")
             else:
                 lines.append(f"        val result = {call}")
                 model = (ret[len("Page<"):-1] if shape == "page"

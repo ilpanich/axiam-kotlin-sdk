@@ -748,6 +748,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
                 )
                 if (existing == null) {
                     val carried = commonTenantScope(held, subject, roleKey)
+                    refuseEmptyScope(carried, subject, roleKey)
                     creates += bindingStep(
                         ManagementPlan.Change.CREATE,
                         if (carried == null) summary else "$summary (tenant_scope $carried)",
@@ -755,6 +756,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
                     )
                 } else {
                     unlisted -= existing
+                    if (existing.inherit != op.inherit) refuseEmptyScope(existing.tenantScope, subject, roleKey)
                     others += bindingStep(
                         if (existing.inherit == op.inherit) {
                             ManagementPlan.Change.NO_CHANGE
@@ -779,6 +781,17 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
                     BindingOp(subjectKey, label = "role '$roleKey' $place", existing = extra),
                 )
             }
+        }
+    }
+
+    /** An empty `tenant_scope` cannot be sent, and leaving it out would widen the assignment. */
+    private fun refuseEmptyScope(tenantScope: List<UUID>?, subject: String, roleKey: String) {
+        if (tenantScope?.isEmpty() == true) {
+            throw ValidationError(
+                "an assignment of role '$roleKey' on $subject has an empty tenant_scope, which cannot be " +
+                    "carried to a new one. Nothing was sent (§27.6.1): make that assignment with " +
+                    "roles().assignTo*, stating tenantScope.",
+            )
         }
     }
 

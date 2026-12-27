@@ -253,7 +253,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `tenants delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/organizations/$ORG_ID/tenants/$EXAMPLE_ID", 204, body)
-        client.management().tenants().delete(tenantId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().tenants().delete(tenantId = EXAMPLE_ID))
     }
 
     /** Exercises tenants.export_audit. */
@@ -261,7 +261,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `tenants export_audit`() = runTest {
         val body = ""
         mount("POST", "/api/v1/organizations/$ORG_ID/tenants/$EXAMPLE_ID/audit-export", 200, body)
-        client.management().tenants().exportAudit(tenantId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().tenants().exportAudit(tenantId = EXAMPLE_ID))
     }
 
     /** Exercises users.list. */
@@ -308,7 +308,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `users delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/users/$EXAMPLE_ID", 204, body)
-        client.management().users().delete(userId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().users().delete(userId = EXAMPLE_ID))
     }
 
     /** Exercises users.list_mfa_methods. */
@@ -326,7 +326,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `users delete_mfa_method`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/users/$EXAMPLE_ID/mfa-methods/$EXAMPLE_ID", 204, body)
-        client.management().users().deleteMfaMethod(userId = EXAMPLE_ID, methodId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().users().deleteMfaMethod(userId = EXAMPLE_ID, methodId = EXAMPLE_ID))
     }
 
     /** Exercises users.reset_mfa. */
@@ -334,7 +334,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `users reset_mfa`() = runTest {
         val body = ""
         mount("POST", "/api/v1/users/$EXAMPLE_ID/reset-mfa", 204, body)
-        client.management().users().resetMfa(userId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().users().resetMfa(userId = EXAMPLE_ID))
     }
 
     /** Exercises users.unlock. */
@@ -449,7 +449,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `groups delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/groups/$EXAMPLE_ID", 204, body)
-        client.management().groups().delete(groupId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().groups().delete(groupId = EXAMPLE_ID))
     }
 
     /** Exercises groups.list_members. */
@@ -469,7 +469,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `groups add_member`() = runTest {
         val body = ""
         mount("POST", "/api/v1/groups/$EXAMPLE_ID/members", 204, body)
-        client.management().groups().addMember(groupId = EXAMPLE_ID, body = AddMemberRequest(userId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().groups().addMember(groupId = EXAMPLE_ID, body = AddMemberRequest(userId = EXAMPLE_ID)))
     }
 
     /** Exercises groups.remove_member. */
@@ -477,7 +477,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `groups remove_member`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/groups/$EXAMPLE_ID/members/$EXAMPLE_ID", 204, body)
-        client.management().groups().removeMember(groupId = EXAMPLE_ID, userId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().groups().removeMember(groupId = EXAMPLE_ID, userId = EXAMPLE_ID))
     }
 
     /** Exercises groups.list_roles. */
@@ -507,7 +507,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `groups add_service_account`() = runTest {
         val body = ""
         mount("POST", "/api/v1/groups/$EXAMPLE_ID/service-accounts", 204, body)
-        client.management().groups().addServiceAccount(groupId = EXAMPLE_ID, body = AddServiceAccountMemberRequest(serviceAccountId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().groups().addServiceAccount(groupId = EXAMPLE_ID, body = AddServiceAccountMemberRequest(serviceAccountId = EXAMPLE_ID)))
     }
 
     /** Exercises groups.remove_service_account. */
@@ -515,7 +515,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `groups remove_service_account`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/groups/$EXAMPLE_ID/service-accounts/$EXAMPLE_ID", 204, body)
-        client.management().groups().removeServiceAccount(groupId = EXAMPLE_ID, serviceAccountId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().groups().removeServiceAccount(groupId = EXAMPLE_ID, serviceAccountId = EXAMPLE_ID))
     }
 
     /** Exercises roles.list. */
@@ -562,7 +562,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/roles/$EXAMPLE_ID", 204, body)
-        client.management().roles().delete(roleId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().roles().delete(roleId = EXAMPLE_ID))
     }
 
     /** Exercises roles.list_users. */
@@ -580,7 +580,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles assign_to_user`() = runTest {
         val body = ""
         mount("POST", "/api/v1/roles/$EXAMPLE_ID/users", 204, body)
-        client.management().roles().assignToUser(roleId = EXAMPLE_ID, body = AssignRoleToUserRequest(userId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().roles().assignToUser(roleId = EXAMPLE_ID, body = AssignRoleToUserRequest(userId = EXAMPLE_ID)))
     }
 
     /** Exercises roles.unassign_from_user. */
@@ -588,7 +588,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles unassign_from_user`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/roles/$EXAMPLE_ID/users/$EXAMPLE_ID", 204, body)
-        client.management().roles().unassignFromUser(roleId = EXAMPLE_ID, userId = EXAMPLE_ID, resourceId = null)
+        assertEquals(Unit, client.management().roles().unassignFromUser(roleId = EXAMPLE_ID, userId = EXAMPLE_ID, resourceId = null))
     }
 
     /** Exercises roles.list_groups. */
@@ -606,7 +606,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles assign_to_group`() = runTest {
         val body = ""
         mount("POST", "/api/v1/roles/$EXAMPLE_ID/groups", 204, body)
-        client.management().roles().assignToGroup(roleId = EXAMPLE_ID, body = AssignRoleToGroupRequest(groupId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().roles().assignToGroup(roleId = EXAMPLE_ID, body = AssignRoleToGroupRequest(groupId = EXAMPLE_ID)))
     }
 
     /** Exercises roles.unassign_from_group. */
@@ -614,7 +614,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles unassign_from_group`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/roles/$EXAMPLE_ID/groups/$EXAMPLE_ID", 204, body)
-        client.management().roles().unassignFromGroup(roleId = EXAMPLE_ID, groupId = EXAMPLE_ID, resourceId = null)
+        assertEquals(Unit, client.management().roles().unassignFromGroup(roleId = EXAMPLE_ID, groupId = EXAMPLE_ID, resourceId = null))
     }
 
     /** Exercises roles.list_permissions. */
@@ -632,7 +632,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles grant_permission`() = runTest {
         val body = ""
         mount("POST", "/api/v1/roles/$EXAMPLE_ID/permissions", 204, body)
-        client.management().roles().grantPermission(roleId = EXAMPLE_ID, body = GrantPermissionRequest(permissionId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().roles().grantPermission(roleId = EXAMPLE_ID, body = GrantPermissionRequest(permissionId = EXAMPLE_ID)))
     }
 
     /** Exercises roles.revoke_permission. */
@@ -640,7 +640,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles revoke_permission`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/roles/$EXAMPLE_ID/permissions/$EXAMPLE_ID", 204, body)
-        client.management().roles().revokePermission(roleId = EXAMPLE_ID, permissionId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().roles().revokePermission(roleId = EXAMPLE_ID, permissionId = EXAMPLE_ID))
     }
 
     /** Exercises roles.list_service_accounts. */
@@ -658,7 +658,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles assign_to_service_account`() = runTest {
         val body = ""
         mount("POST", "/api/v1/roles/$EXAMPLE_ID/service-accounts", 204, body)
-        client.management().roles().assignToServiceAccount(roleId = EXAMPLE_ID, body = AssignRoleToServiceAccountRequest(serviceAccountId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().roles().assignToServiceAccount(roleId = EXAMPLE_ID, body = AssignRoleToServiceAccountRequest(serviceAccountId = EXAMPLE_ID)))
     }
 
     /** Exercises roles.unassign_from_service_account. */
@@ -666,7 +666,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `roles unassign_from_service_account`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/roles/$EXAMPLE_ID/service-accounts/$EXAMPLE_ID", 204, body)
-        client.management().roles().unassignFromServiceAccount(roleId = EXAMPLE_ID, serviceAccountId = EXAMPLE_ID, resourceId = null)
+        assertEquals(Unit, client.management().roles().unassignFromServiceAccount(roleId = EXAMPLE_ID, serviceAccountId = EXAMPLE_ID, resourceId = null))
     }
 
     /** Exercises permissions.list. */
@@ -713,7 +713,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `permissions delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/permissions/$EXAMPLE_ID", 204, body)
-        client.management().permissions().delete(permissionId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().permissions().delete(permissionId = EXAMPLE_ID))
     }
 
     /** Exercises resources.list. */
@@ -760,7 +760,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `resources delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/resources/$EXAMPLE_ID", 204, body)
-        client.management().resources().delete(resourceId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().resources().delete(resourceId = EXAMPLE_ID))
     }
 
     /** Exercises resources.list_children. */
@@ -825,7 +825,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `scopes delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/resources/$EXAMPLE_ID/scopes/$EXAMPLE_ID", 204, body)
-        client.management().scopes().delete(resourceId = EXAMPLE_ID, scopeId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().scopes().delete(resourceId = EXAMPLE_ID, scopeId = EXAMPLE_ID))
     }
 
     /** Exercises service_accounts.list. */
@@ -872,7 +872,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `service_accounts delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/service-accounts/$EXAMPLE_ID", 204, body)
-        client.management().serviceAccounts().delete(saId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().serviceAccounts().delete(saId = EXAMPLE_ID))
     }
 
     /** Exercises service_accounts.rotate_secret. */
@@ -889,7 +889,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `service_accounts bind_certificate`() = runTest {
         val body = ""
         mount("POST", "/api/v1/service-accounts/$EXAMPLE_ID/bind-certificate", 200, body)
-        client.management().serviceAccounts().bindCertificate(saId = EXAMPLE_ID, body = BindCertificate(certificateId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().serviceAccounts().bindCertificate(saId = EXAMPLE_ID, body = BindCertificate(certificateId = EXAMPLE_ID)))
     }
 
     /** Exercises service_accounts.list_roles. */
@@ -956,7 +956,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `certificates revoke`() = runTest {
         val body = ""
         mount("POST", "/api/v1/certificates/$EXAMPLE_ID/revoke", 200, body)
-        client.management().certificates().revoke(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().certificates().revoke(id = EXAMPLE_ID))
     }
 
     /** Exercises ca_certificates.list. */
@@ -1003,7 +1003,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `ca_certificates revoke`() = runTest {
         val body = ""
         mount("POST", "/api/v1/organizations/$ORG_ID/ca-certificates/$EXAMPLE_ID/revoke", 200, body)
-        client.management().caCertificates().revoke(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().caCertificates().revoke(id = EXAMPLE_ID))
     }
 
     /** Exercises ca_certificates.migrate_custody. */
@@ -1089,7 +1089,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `pgp_keys revoke`() = runTest {
         val body = ""
         mount("POST", "/api/v1/pgp-keys/$EXAMPLE_ID/revoke", 200, body)
-        client.management().pgpKeys().revoke(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().pgpKeys().revoke(id = EXAMPLE_ID))
     }
 
     /** Exercises pgp_keys.encrypt. */
@@ -1154,7 +1154,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `webhooks delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/webhooks/$EXAMPLE_ID", 204, body)
-        client.management().webhooks().delete(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().webhooks().delete(id = EXAMPLE_ID))
     }
 
     /** Exercises oauth2_clients.list. */
@@ -1201,7 +1201,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `oauth2_clients delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/oauth2-clients/$EXAMPLE_ID", 204, body)
-        client.management().oauth2Clients().delete(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().oauth2Clients().delete(id = EXAMPLE_ID))
     }
 
     /** Exercises oauth2_clients.create_registration_token. */
@@ -1228,7 +1228,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `oauth2_clients revoke_registration_token`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/oauth2-clients/registration-tokens/$EXAMPLE_ID", 204, body)
-        client.management().oauth2Clients().revokeRegistrationToken(tokenId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().oauth2Clients().revokeRegistrationToken(tokenId = EXAMPLE_ID))
     }
 
     /** Exercises federation.list_configs. */
@@ -1275,7 +1275,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `federation delete_config`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/federation-configs/$EXAMPLE_ID", 204, body)
-        client.management().federation().deleteConfig(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().federation().deleteConfig(id = EXAMPLE_ID))
     }
 
     /** Exercises federation.list_user_links. */
@@ -1293,7 +1293,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `federation delete_link`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/federation-links/$EXAMPLE_ID", 204, body)
-        client.management().federation().deleteLink(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().federation().deleteLink(id = EXAMPLE_ID))
     }
 
     /** Exercises federation.oidc_authorize. */
@@ -1358,7 +1358,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `notification_rules delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/notification-rules/$EXAMPLE_ID", 204, body)
-        client.management().notificationRules().delete(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().notificationRules().delete(id = EXAMPLE_ID))
     }
 
     /** Exercises email_config.get_org. */
@@ -1384,7 +1384,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `email_config delete_org`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/organizations/$ORG_ID/email-config", 204, body)
-        client.management().emailConfig().deleteOrg()
+        assertEquals(Unit, client.management().emailConfig().deleteOrg())
     }
 
     /** Exercises email_config.test_org. */
@@ -1419,7 +1419,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `email_config delete_tenant`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/tenants/$TENANT_ID/email-config", 204, body)
-        client.management().emailConfig().deleteTenant()
+        assertEquals(Unit, client.management().emailConfig().deleteTenant())
     }
 
     /** Exercises email_config.test_tenant. */
@@ -1463,7 +1463,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `directory delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/tenants/$TENANT_ID/directory", 204, body)
-        client.management().directory().delete()
+        assertEquals(Unit, client.management().directory().delete())
     }
 
     /** Exercises directory.link_account. */
@@ -1537,7 +1537,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `saml delete_service_provider`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/tenants/$TENANT_ID/saml/service-providers/$EXAMPLE_ID", 204, body)
-        client.management().saml().deleteServiceProvider(spId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().saml().deleteServiceProvider(spId = EXAMPLE_ID))
     }
 
     /** Exercises saml.parse_sp_metadata. */
@@ -1630,7 +1630,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `ssf delete_stream`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/tenants/$TENANT_ID/ssf/streams/$EXAMPLE_ID", 204, body)
-        client.management().ssf().deleteStream(streamId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().ssf().deleteStream(streamId = EXAMPLE_ID))
     }
 
     /** Exercises scim_targets.list. */
@@ -1677,7 +1677,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `scim_targets delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/scim-targets/$EXAMPLE_ID", 204, body)
-        client.management().scimTargets().delete(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().scimTargets().delete(id = EXAMPLE_ID))
     }
 
     /** Exercises scim_targets.reconcile. */
@@ -1733,7 +1733,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `network delete_segment`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/network/segments/$EXAMPLE_ID", 204, body)
-        client.management().network().deleteSegment(id = EXAMPLE_ID, version = 7L)
+        assertEquals(Unit, client.management().network().deleteSegment(id = EXAMPLE_ID, version = 7L))
     }
 
     /** Exercises network.list_profiles. */
@@ -1780,7 +1780,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `network delete_profile`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/network/profiles/$EXAMPLE_ID", 204, body)
-        client.management().network().deleteProfile(segmentId = EXAMPLE_ID, version = 7L)
+        assertEquals(Unit, client.management().network().deleteProfile(segmentId = EXAMPLE_ID, version = 7L))
     }
 
     /** Exercises network.get_policy. */
@@ -1860,7 +1860,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `settings delete_tenant_override`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/tenants/$TENANT_ID/settings", 204, body)
-        client.management().settings().deleteTenantOverride()
+        assertEquals(Unit, client.management().settings().deleteTenantOverride())
     }
 
     /** Exercises scim_tokens.list. */
@@ -1887,7 +1887,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `scim_tokens revoke`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/scim-tokens/$EXAMPLE_ID", 204, body)
-        client.management().scimTokens().revoke(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().scimTokens().revoke(id = EXAMPLE_ID))
     }
 
     /** Exercises reactors.list. */
@@ -1934,7 +1934,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `reactors delete`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/reactors/$EXAMPLE_ID", 204, body)
-        client.management().reactors().delete(id = EXAMPLE_ID)
+        assertEquals(Unit, client.management().reactors().delete(id = EXAMPLE_ID))
     }
 
     /** Exercises reactors.list_events. */
@@ -2004,7 +2004,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `privacy request_export`() = runTest {
         val body = ""
         mount("POST", "/api/v1/account/export", 200, body)
-        client.management().privacy().requestExport()
+        assertEquals(Unit, client.management().privacy().requestExport())
     }
 
     /** Exercises privacy.download_export. */
@@ -2012,7 +2012,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `privacy download_export`() = runTest {
         val body = ""
         mount("GET", "/api/v1/account/export/$EXAMPLE_ID", 200, body)
-        client.management().privacy().downloadExport(token = EXAMPLE_ID)
+        assertEquals(Unit, client.management().privacy().downloadExport(token = EXAMPLE_ID))
     }
 
     /** Exercises privacy.request_delete. */
@@ -2020,7 +2020,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `privacy request_delete`() = runTest {
         val body = ""
         mount("POST", "/api/v1/account/delete", 200, body)
-        client.management().privacy().requestDelete()
+        assertEquals(Unit, client.management().privacy().requestDelete())
     }
 
     /** Exercises privacy.cancel_delete. */
@@ -2028,7 +2028,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `privacy cancel_delete`() = runTest {
         val body = ""
         mount("GET", "/api/v1/auth/account/delete/cancel", 200, body)
-        client.management().privacy().cancelDelete(token = "example")
+        assertEquals(Unit, client.management().privacy().cancelDelete(token = "example"))
     }
 
     /** Exercises privacy.list_consents. */
@@ -2046,7 +2046,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `privacy grant_scope_consent`() = runTest {
         val body = ""
         mount("POST", "/api/v1/account/consents/oidc-scopes", 200, body)
-        client.management().privacy().grantScopeConsent(body = GrantScopeConsent(clientId = "example", scopes = emptyList()))
+        assertEquals(Unit, client.management().privacy().grantScopeConsent(body = GrantScopeConsent(clientId = "example", scopes = emptyList())))
     }
 
     /** Exercises privacy.withdraw_scope_consent. */
@@ -2054,7 +2054,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `privacy withdraw_scope_consent`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/account/consents/oidc-scopes/$EXAMPLE_ID", 200, body)
-        client.management().privacy().withdrawScopeConsent(clientId = EXAMPLE_ID)
+        assertEquals(Unit, client.management().privacy().withdrawScopeConsent(clientId = EXAMPLE_ID))
     }
 
     /** Exercises platform.health. */

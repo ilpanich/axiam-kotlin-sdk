@@ -810,6 +810,29 @@ class ManifestAdditionsTest {
         }
 
     @Test
+    fun `an empty tenant_scope the server holds is never carried as absent`() = runBlocking {
+        tenant.seedResource("site-1")
+        val site = tenant.resources.single().id
+        val role = tenant.seedRole("Concierge")
+        val user = tenant.seedUser("ann")
+        // A new assignment would carry it, and a changed `inherit` would re-make it.
+        val cases = mapOf(
+            null to ManagementManifest.RoleBinding.at("concierge", "s1"),
+            site to ManagementManifest.RoleBinding.atOnly("concierge", "s1"),
+        )
+        for ((held, wanted) in cases) {
+            tenant.assignments.clear()
+            tenant.seedAssignment(FakeAssignment("users", role, user, held, true, emptyList()))
+            val before = mark()
+            val error = assertThrows(io.axiam.sdk.errors.ValidationError::class.java) {
+                runBlocking { client.management().manifest().apply(binding("users", wanted)) }
+            }
+            assertTrue(error.message!!.contains("tenant_scope"), error.message)
+            assertTrue(writesSince(before).all { it.method == "GET" })
+        }
+    }
+
+    @Test
     fun `a resource the manifest is about to create matches no assignment`() = runBlocking {
         val role = tenant.seedRole("Concierge")
         val user = tenant.seedUser("ann")

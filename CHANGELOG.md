@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: an empty tenant scope is refused, not dropped (CONTRACT §5.2.3 rule 1)
+
+- `roles.assignTo*` with `tenantScope = emptyList()` now throws `ValidationError` and sends nothing.
+  Before, the member was left out and the role was assigned for every tenant.
+- A role manifest refuses, before any write, to carry an empty `tenant_scope` the server holds.
+- **Upgrade note:** pass `null`, not an empty list, to assign for every tenant.
+
 ### Fixed: what a sign-in sends, and what a late or an OPAQUE one answers (contract 1.75)
 
 - **A sign-in no longer sends the previous session**: its access, refresh and CSRF cookies, bearer token and
