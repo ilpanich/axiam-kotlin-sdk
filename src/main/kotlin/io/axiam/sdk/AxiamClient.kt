@@ -2351,6 +2351,8 @@ class AxiamClient private constructor(
      * means the tenant's attestation policy needs FIDO metadata the server
      * cannot reach: a configuration state, not a transient one, and §24.4
      * rule 2 deliberately does not retry it.
+     *
+     * Takes a console sign-in only: a token minted for an OAuth2 client is `403` (§34.11 (a)).
      */
     suspend fun webauthnRegisterStart(): WebauthnChallenge {
         ensureOpen()
@@ -2361,6 +2363,8 @@ class AxiamClient private constructor(
     /**
      * `POST /api/v1/auth/webauthn/register/finish` (CONTRACT.md §24.1) — hand
      * the authenticator's answer back and store the credential.
+     * Takes a console sign-in only: a token minted for an OAuth2 client is `403` (§34.11 (a)).
+     *
      * [response] is the platform's own response JSON, **verbatim** (§24.6a
      * rule 2): `registrationResponseJson` from Android's Credential Manager, or
      * `credential.toJSON()` from a browser. It reaches the wire byte for byte,
@@ -2738,6 +2742,8 @@ class AxiamClient private constructor(
      * clear the §17 decision memo: the subject has not changed, and discarding
      * a warm memo on an unrelated profile action costs a round trip on every
      * check that follows (§25.2 rule 3).
+     *
+     * Takes a console sign-in only: a token minted for an OAuth2 client is `403` (§34.11 (a)).
      */
     suspend fun mfaEnroll(): MfaEnrollment {
         ensureOpen()
@@ -2749,6 +2755,8 @@ class AxiamClient private constructor(
     /**
      * `POST /api/v1/auth/mfa/confirm` (CONTRACT.md §25.1) — activate the factor
      * [mfaEnroll] offered. Returns whether MFA is now enabled.
+     * Takes a console sign-in only: a token minted for an OAuth2 client is `403` (§34.11 (a)).
+     *
      * Sends no `current_password`: right for the account's **first** factor (or an
      * account whose password a directory holds). Once the account has a confirmed factor
      * the server answers `400 validation_error` without one (contract 1.74, §5.2 rule 4) —

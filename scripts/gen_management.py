@@ -105,6 +105,9 @@ CALL_SITE_NOTES: dict[str, str] = {
         "never coexist (`409`); without the deployment's directory key a write "
         "carrying a secret is `503`. `DirectoryConfig.toInput()` turns a read into "
         "the body (without the secret)."
+        " Map `external_id` only to a directory attribute that users cannot write "
+        "themselves: it decides which account an entry is (§30.3 rule 11). The "
+        "server answers `400` for the commonly writable ones."
     ),
     "directory.update": (
         "**Moving the connection requires the secret again** (§30.3 rule 2): an "
@@ -115,6 +118,9 @@ CALL_SITE_NOTES: dict[str, str] = {
         "JsonNullable.Null` / `groupFilter = JsonNullable.Null` send `null` and clear "
         "the value. An enabled directory and an effective `opaque_mode = required` "
         "never coexist (`409`)."
+        " Map `external_id` only to a directory attribute that users cannot write "
+        "themselves: it decides which account an entry is (§30.3 rule 11). The "
+        "server answers `400` for the commonly writable ones."
     ),
     "directory.delete": (
         "**Deleting stops the directory, and only that** (§30.3 rule 5): directory "

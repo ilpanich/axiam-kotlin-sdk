@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`loginOpaque` returns `mfaSetupRequired` with the `setupToken`**, as `login` does, when the tenant requires
   MFA and the account has none. It threw `AuthzError`, and the token was lost.
 
+### Documentation
+
+- The conformance statement is now contract 1.75 as a whole.
+- Which attribute may be mapped to `external_id`; which operations take a console sign-in only; the
+  permission `authz:check_as` that `requireAccess` needs.
+
 ### Added: contract 1.75 management surface, and the end user's address on a token exchange
 
 Vendors `CONTRACT.md` 1.75 with its `openapi.json` and `management-registry.json` (207 operations).

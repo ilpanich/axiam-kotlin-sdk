@@ -5,9 +5,11 @@ import io.axiam.sdk.errors.AuthzError
 import io.axiam.sdk.errors.ConflictError
 import io.axiam.sdk.errors.NotFoundError
 import io.axiam.sdk.management.models.CreateFederationConfigRequest
+import io.axiam.sdk.management.models.TokenExchangeTrustRequest
 import io.axiam.sdk.management.models.UpdateFederationConfigRequest
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -88,6 +90,58 @@ class Contract175Test : ManagementTestBase() {
 
         client.federation.updateConfig(EXAMPLE_ID, UpdateFederationConfigRequest(enabled = false))
         assertEquals(mapOf("enabled" to JsonPrimitive(false)), route.last().json().toMap())
+    }
+
+    /** An empty list or string that is given clears; it does not mean "not set". */
+    @Test
+    fun `an empty list or string that is given is sent`() = runTest {
+        val route = mount("PUT", "$configs/$EXAMPLE_ID", 200, config())
+
+        client.federation.updateConfig(
+            EXAMPLE_ID,
+            UpdateFederationConfigRequest(
+                allowedIssuerTenants = emptyList(),
+                metadataUrl = JsonNullable.Value(""),
+                tokenExchange = TokenExchangeTrustRequest(
+                    acceptedAudiences = emptyList(),
+                    allowedClientIds = emptyList(),
+                ),
+            ),
+        )
+
+        val expected = "{\"allowed_issuer_tenants\":[],\"metadata_url\":\"\"," +
+            "\"token_exchange\":{\"accepted_audiences\":[],\"allowed_client_ids\":[]}}"
+        assertEquals(Json.parseToJsonElement(expected), route.last().json())
+    }
+
+    /** §27.9: the server caps a page at 200, so a walk advances by the rows received. */
+    @Test
+    fun `a walk with limit 500 against a cap of 200 asks for offsets 0, 200 and 400`() = runTest {
+        val offsets = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val ordinary = server.dispatcher
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                val url = request.requestUrl!!
+                if (url.encodedPath != "/api/v1/users") return ordinary.dispatch(request)
+                offsets += url.queryParameter("offset")
+                val offset = url.queryParameter("offset")!!.toInt()
+                val limit = minOf(url.queryParameter("limit")!!.toInt(), 200)
+                val rows = (offset until minOf(offset + limit, 450)).joinToString(",") { row ->
+                    val id = java.util.UUID(0, row.toLong())
+                    "{\"id\":\"$id\",\"username\":\"u$row\",\"email\":\"u$row@example.test\",\"email_verified\":true," +
+                        "\"failed_login_attempts\":0,\"is_locked\":false,\"metadata\":{},\"mfa_enabled\":false," +
+                        "\"status\":\"Active\",\"tenant_id\":\"$TENANT_ID\",\"created_at\":\"2026-10-05T00:00:00Z\"," +
+                        "\"updated_at\":\"2026-10-05T00:00:00Z\"}"
+                }
+                return okhttp3.mockwebserver.MockResponse()
+                    .setBody("{\"items\":[$rows],\"total\":450,\"offset\":$offset,\"limit\":$limit}")
+            }
+        }
+
+        val users = client.management().users().listAll(PageRequest.of(500))
+
+        assertEquals(listOf("0", "200", "400"), offsets.toList())
+        assertEquals(450, users.map { it.id }.distinct().size)
     }
 
     @Test

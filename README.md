@@ -31,7 +31,7 @@ Source: [ilpanich/axiam-kotlin-sdk](https://github.com/ilpanich/axiam-kotlin-sdk
 
 ## Contract conformance
 
-This SDK conforms to **contract 1.74**: CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
+This SDK conforms to **contract 1.75**: CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
 `validateToken`/`introspectToken` declined — gRPC-only, and this SDK ships no gRPC transport; see
 [Scope of this SDK (v1)](#scope-of-this-sdk-v1) below), §9–§13 and §12.7, §14, §15, §17, §19,
 §20, §21, §22, §23, §24, §25, §26, §27, §28 (including §6.1 mTLS), and §28.12, §29, §30, §31, §32,
@@ -41,8 +41,7 @@ as `suspend` functions on the same `AxiamClient`.
 
 **Contract 1.75 — second round of the audit (§34.19, §27.17).** `CONTRACT.md`, `openapi.json` and
 `management-registry.json` are now those of contract 1.75 (207 operations in 29 namespaces) and the §27 layer is
-regenerated. [CHANGELOG.md](CHANGELOG.md) lists what changed in this SDK; this is not a statement of conformance to
-1.75 as a whole. AXIAM 1.8.0 is the first server release that implements contract 1.75. The SDK also works with an
+regenerated. [CHANGELOG.md](CHANGELOG.md) lists what changed in this SDK. AXIAM 1.8.0 is the first server release that implements contract 1.75. The SDK also works with an
 older one, which does not have what is new:
 
 - `oauth2Clients.revokeRegistrationToken(tokenId)` ends an initial access token that has not been used (RFC 7591).
@@ -798,6 +797,9 @@ routing {
     }
 }
 ```
+
+`requireAccess` and `@AxiamRequireAccess` ask AXIAM about the user of the request, never about the application's own
+account, so that account needs a role granting `authz:check_as`.
 
 The framework-free annotations `@AxiamRequireAuth`, `@AxiamRequireAccess(action, …)`, and
 `@AxiamRequireRole(…)` and `@AxiamRequireScope(…)` (repeatable: any listed scope within one annotation, every
@@ -2853,6 +2855,9 @@ client.ssf.updateStream(
     stream.toInput(SsfStreamChanges(eventsAllowed = listOf(SsfEventType.SESSION_REVOKED))),
 )
 ```
+
+**Map `external_id` only to an attribute that users cannot write themselves.** It decides which account a
+directory entry is (§30.3 rule 11). The server answers `400` for the commonly writable ones.
 
 On `ssf.updateStream`, `eventsRequested` has **three meanings**: absent *resets* the stream to every
 event of `eventsAllowed` (widening what the receiver narrowed), `[]` is stored as the receiver's
