@@ -50,13 +50,15 @@ class NotFoundError(message: String) : AuthzError(message)
  * does not name one). Branch on it, never on the message — which an SDK does not
  * parse and a caller must not either. It is not the `reason` of an authorization
  * decision (§3).
- *
- * @property reasonCode the body's `reason_code`, verbatim, or `null` when absent
  */
 class ConflictError @JvmOverloads constructor(
     message: String,
-    val reasonCode: String? = null,
-) : AuthzError(message)
+    reasonCode: String? = null,
+) : AuthzError(message) {
+    init {
+        refusal = Refusal(reasonCode = reasonCode)
+    }
+}
 
 /**
  * A §27 management request body the server refused (HTTP 400 or 422).

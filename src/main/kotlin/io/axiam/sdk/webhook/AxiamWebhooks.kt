@@ -225,8 +225,8 @@ object AxiamWebhooks {
                     timestampCount++
                     timestampText = value
                 }
-                "v1" -> if (value.isNotEmpty()) v1.add(value)
-                "v2" -> if (value.isNotEmpty()) v2.add(value)
+                "v1" -> v1.add(value)
+                "v2" -> v2.add(value)
             }
         }
 

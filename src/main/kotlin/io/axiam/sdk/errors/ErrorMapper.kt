@@ -46,7 +46,7 @@ object ErrorMapper {
     fun fromHttpStatus(status: Int, message: String, response: Response?): AxiamException =
         when (status) {
             401 -> AuthError(message)
-            403, 409 -> authzErrorFromBody(message, response)
+            403, 409 -> authzErrorFromBody(message, response).withRefusal(response)
             else -> NetworkError.withSummary(
                 message,
                 sanitize(response),
@@ -110,6 +110,12 @@ object ErrorMapper {
         }
         val ms = at.toInstant().toEpochMilli() - System.currentTimeMillis()
         return if (ms > 0) ms.milliseconds else kotlin.time.Duration.ZERO
+    }
+
+    /** Adds what [response]'s body says beside its message. The body is peeked, never consumed. */
+    internal fun <E : AuthzError> E.withRefusal(response: Response?): E = apply {
+        runCatching { response?.peekBody(MAX_AUTHZ_BODY_PEEK_BYTES)?.string() }.getOrNull()
+            ?.let { refusal = Refusal.parse(it) }
     }
 
     private fun authzErrorFromBody(message: String, response: Response?): AuthzError {

@@ -894,7 +894,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
      * once, neither compensated; an `UPDATE` (a changed `inherit`) unassigns then assigns and,
      * if the assign half fails after the unassign removed the binding, re-assigns it and reports
      * [ApplyReport.Status.BINDING_UPDATE_FAILED] with whether THAT restore succeeded. An
-     * unassign answered `404` counts as removed already.
+     * unassign answered `404` with AXIAM's `not_found` counts as removed already.
      */
     private suspend fun runBinding(kind: SubjectKind, s: Step, res: Resolved): ApplyReport.StepOutcome {
         val op = s.spec as BindingOp
@@ -923,17 +923,19 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
         }
 
         val existing = op.existing!!
-        // Whether THIS run removed the assignment. A 404 says the subject no longer holds what
-        // the plan wanted gone (contract 1.75, S2-R6), so it counts as done. The body carries
-        // only "not_found" and a message for a human, so an unknown role or subject is not
-        // told apart from an assignment already removed; either way nothing is left to remove.
+        // Whether THIS run removed the assignment. AXIAM's own 404 says the subject no longer
+        // holds what the plan wanted gone (contract 1.75, S2-R6), so it counts as done. The body
+        // carries only "not_found" and a message for a human, so an unknown role or subject is not
+        // told apart from an assignment already removed; either way nothing is left to remove. A
+        // 404 of something else (a proxy, a wrong base URL) says nothing about the assignment.
         val removed = try {
             unassignFor(kind, roleId, subjectId, existing.resourceId)
             true
-        } catch (e: NotFoundError) {
-            false
         } catch (e: RuntimeException) {
-            return failed("${e.message} -- the assignment of ${op.label} remains")
+            if ((e as? NotFoundError)?.error != "not_found") {
+                return failed("${e.message} -- the assignment of ${op.label} remains")
+            }
+            false
         }
         if (s.action.change == ManagementPlan.Change.REMOVE) {
             return ApplyReport.StepOutcome(ApplyReport.Status.REMOVED)
@@ -943,7 +945,11 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             ApplyReport.StepOutcome(ApplyReport.Status.UPDATED)
         } catch (e: RuntimeException) {
             // A run that removed nothing has nothing to restore.
-            if (!removed) return failed(e.message)
+            if (!removed) {
+                return failed(
+                    "${e.message}; the previous assignment was already gone; the subject holds no such binding",
+                )
+            }
             // The unassign already happened: restore the previous binding
             // exactly (its own resource, inherit and tenant_scope) rather
             // than leave the subject with NEITHER binding.

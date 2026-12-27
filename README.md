@@ -1461,10 +1461,23 @@ suspend fun handleWebhook(call: ApplicationCall, rawBody: ByteArray) {
             val key = event.deliveryId
                 ?.takeIf { event.signatureVersion == SignatureVersion.V2 }
                 ?.let { "orders-webhook:$it" }
-            if (key == null || !seen.contains(key)) {
-                handle(event) // throws on failure, so the delivery is retried
-                if (key != null) seen.add(key, Duration.ofHours(24)) // only after the work succeeded
+            if (key == null) {
+                handle(event)
+                return call.respond(HttpStatusCode.OK)
             }
+            // One atomic step: set if absent, with a lease longer than the work takes.
+            when (seen.claim(key, Duration.ofMinutes(5))) {
+                Claim.DONE -> return call.respond(HttpStatusCode.OK)
+                Claim.IN_PROGRESS -> return call.respond(HttpStatusCode.ServiceUnavailable) // AXIAM retries
+                Claim.CLAIMED -> Unit
+            }
+            try {
+                handle(event)
+            } catch (e: Exception) {
+                seen.release(key) // the retry may claim it again
+                throw e
+            }
+            seen.done(key, Duration.ofHours(24)) // only after the work succeeded
             call.respond(HttpStatusCode.OK)
         }
         is WebhookVerifyResult.Failure -> call.respond(HttpStatusCode.Unauthorized)
@@ -1474,10 +1487,15 @@ suspend fun handleWebhook(call: ApplicationCall, rawBody: ByteArray) {
 
 **Deduplication.** The SDK ships no store. The key is the webhook plus `deliveryId`, only from a
 result verified with `v2`; keep it at least as long as the webhook retries and never less than
-24 hours; mark it done after the work succeeded. Never key on the signature, `t` or the body. With a
+24 hours. Claim the key in one atomic step before the work (set if absent, with a short lease, for
+example Redis `SET key value NX EX 300`), mark it done after the work succeeded and release it when the
+work failed: a separate read and write lets two concurrent deliveries both run. The `seen` store and
+its `Claim` result above are your code. Never key on the signature, `t` or the body. With a
 `v1` result there is no safe key (`deliveryId` is `null`). Give each webhook its own secret.
 
 After `v1`, `eventType` is the body's `event` member; an unsigned header value is never returned.
+AXIAM's user events have no such member, so expect `null` for them from a server older than 1.75, and
+do not read the `X-Axiam-Event` header in its place: nothing signs it. Upgrade the server first.
 
 ## Reactors — AMQP extension actors (`io.axiam.sdk.reactor`, §22)
 
@@ -2540,9 +2558,11 @@ Only a change of `inherit` on the same scope unassigns first. If the process end
 calls, the subject holds neither until the next `apply`; losing a role with a `deny` grant widens
 access. Two resources of one name under one parent are refused when the manifest is built.
 
-A `404` on an unassign means the assignment is already gone (a 1.75 server answers it for a scope
-the subject does not hold the role on): `apply` counts it as removed and goes on, and restores
-nothing it did not remove. The response does not tell an unknown role or subject apart from that,
+AXIAM's own `404` on an unassign (its body says `"error": "not_found"`) means the assignment is
+already gone (a 1.75 server answers it for a scope the subject does not hold the role on): `apply`
+counts it as removed and goes on, and restores nothing it did not remove. Any other `404`, a
+gateway's for example, fails the step. When the assignment was already gone and the new one of an
+`inherit` change fails, the message says that the subject holds neither. The response does not tell an unknown role or subject apart from that,
 and none of them leaves anything to remove. Other errors are reported as before, and a direct
 `unassignFrom*` call still throws `NotFoundError`.
 

@@ -70,7 +70,19 @@ open class AuthzError(
     message: String,
     val action: String? = null,
     val resourceId: String? = null,
-) : AxiamException(message)
+) : AxiamException(message) {
+
+    internal var refusal: Refusal = Refusal()
+
+    /**
+     * The body's `error` code, verbatim, or `null` when the body is not a JSON object carrying
+     * one. AXIAM's own `404` says `not_found`; another server or a proxy in front does not.
+     */
+    val error: String? get() = refusal.error
+
+    /** The body's `reason_code`, verbatim, or `null` when absent. The set is open. */
+    val reasonCode: String? get() = refusal.reasonCode
+}
 
 /**
  * Transport-level failure: connection refused, timeout, TLS error, DNS failure,

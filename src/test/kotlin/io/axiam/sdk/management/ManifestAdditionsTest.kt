@@ -27,6 +27,9 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.UUID
 
+/** AXIAM's own answer to an unassign of something the subject does not hold. */
+private const val OWN_404 = """{"error":"not_found","message":"role_assignment not found"}"""
+
 /**
  * CONTRACT.md §27.9 "Manifest additions" (contract 1.51, §27.6.1).
  *
@@ -83,6 +86,8 @@ class ManifestAdditionsTest {
         var refuseUnassign = false
         /** Somebody else removes the row first: every unassign then finds nothing and answers 404. */
         var unassignGone = false
+        /** The body of that 404; the server's own by default. */
+        var goneBody = OWN_404
         /** A pre-1.75 server: one assignment per (subject, role). */
         var oneScopePerRole = false
 
@@ -361,7 +366,7 @@ class ManifestAdditionsTest {
                     it.role == roleId && it.kind == kind && it.subject == subject && it.resourceId == resourceParam
                 }
                 if (tenant.unassignGone || tenant.assignments.size == before) {
-                    MockResponse().setResponseCode(404)
+                    MockResponse().setResponseCode(404).setBody(tenant.goneBody)
                 } else {
                     MockResponse().setResponseCode(204)
                 }
@@ -890,6 +895,41 @@ class ManifestAdditionsTest {
 
         assertEquals(ApplyReport.Status.FAILED, outcome.status)
         assertEquals(listOf("DELETE", "POST"), bindingWrites(at).map { it.method }, "nothing was removed")
+        assertTrue(
+            outcome.message!!.endsWith("the previous assignment was already gone; the subject holds no such binding"),
+            outcome.message,
+        )
+    }
+
+    @Test
+    fun `a 404 that is not the server's own fails the step`() = runBlocking {
+        for (body in listOf("", "<html>default backend - 404</html>", """{"error":"no_route"}""", """["not_found"]""")) {
+            // A remove, then the unassign of a changed inherit.
+            for ((desired, inherited) in listOf("s2" to false, "s1" to true)) {
+                resetTenant()
+                val a = tenant.seedResource("site-1")
+                val b = tenant.seedResource("site-2")
+                val role = tenant.seedRole("Concierge")
+                val user = tenant.seedUser("ann")
+                tenant.seedAssignment(FakeAssignment("users", role, user, a, true, null))
+                if (!inherited) tenant.seedAssignment(FakeAssignment("users", role, user, b, true, null))
+                tenant.unassignGone = true
+                tenant.goneBody = body
+                val wanted = if (inherited) {
+                    ManagementManifest.RoleBinding.atOnly("concierge", desired)
+                } else {
+                    ManagementManifest.RoleBinding.at("concierge", desired)
+                }
+
+                val at = mark()
+                val report = client.management().manifest().apply(binding("users", wanted))
+
+                assertEquals(ApplyReport.Status.FAILED, report.failure?.outcome?.status, "$desired '$body'")
+                assertEquals(listOf("DELETE"), bindingWrites(at).map { it.method }, "$desired '$body'")
+            }
+        }
+        tenant.goneBody = OWN_404
+        tenant.unassignGone = false
     }
 
     @Test

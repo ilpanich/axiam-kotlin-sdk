@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `manifest().apply` counts that as removed, for a remove and for the first half of an `inherit`
   change, and goes on; other errors are reported as before. A direct `roles().unassignFrom*` call
   still throws `NotFoundError`.
+- Only AXIAM's own `404` counts: its body says `"error": "not_found"`. A `404` of a gateway, or one
+  without a body, fails the step. New `AuthzError.error` and `AuthzError.reasonCode`, inherited by
+  `NotFoundError` and `ConflictError`.
+- When an `inherit` change finds the old assignment gone and the new one fails, the message says
+  that the subject holds neither.
 
 ### Security: webhook signature v2 (CONTRACT §13, contract 1.75)
 
@@ -26,8 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server older than 1.75) it is `null`, and `eventType` is the body's `event` member. `eventHeader`
   is an input again, returned only after `v2`. `t` must be digits only, and a stale delivery is
   reported as stale before its signature is checked.
-- Deduplicate on webhook plus `deliveryId` from a `v2` result only, keep it at least 24 hours, mark
-  it done after the work succeeded.
+- An empty `v2=` counts as a `v2`: with both headers given it is refused, whatever `v1` says.
+- After `v1`, `eventType` is `null` for AXIAM's user events, whose body has no `event`. Do not use
+  the `X-Axiam-Event` header in its place.
+- Deduplicate on webhook plus `deliveryId` from a `v2` result only: claim it atomically with a short
+  lease before the work, and extend it to at least 24 hours after the work succeeded.
 - Upgrade order: the server, then the SDK, pass the two headers, then switch `requireV2` on.
 
 ### Upgrade notes

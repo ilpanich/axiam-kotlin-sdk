@@ -127,6 +127,11 @@ class AxiamWebhooksV2Test {
             WebhookVerifyError.SignatureMismatch,
             errorOf("${t}v2=${"0".repeat(64)}", delivery, "user.created"),
         )
+        // An empty v2 is a v2: it decides, and a good v1 beside it does not.
+        val v1 = "v1=" + mixed.text("signature_header")!!.substringAfter("v1=").substringBefore(",")
+        assertEquals(WebhookVerifyResult.Success::class, verify(mixed, "$t$v1", null, null)::class)
+        assertEquals(WebhookVerifyError.SignatureMismatch, errorOf("$t$v1,v2=", delivery, "user.created"))
+        assertEquals(WebhookVerifyError.SignatureMismatch, errorOf("${t}v1=", null, null))
         // Only a v2, and nothing to check it with.
         assertEquals(WebhookVerifyError.MalformedHeader, errorOf("$t$v2", null, null))
         assertEquals(WebhookVerifyError.MalformedHeader, errorOf("t=+1785700000,$v2", delivery, "user.created"))

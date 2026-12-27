@@ -8,9 +8,11 @@ import java.util.Arrays
  *
  * Only signed data is in it. After `v2`, [eventType] and [deliveryId] are the signed
  * `X-Axiam-Event` and `X-Axiam-Delivery` values. After `v1`, [eventType] is the body's
- * `"event"` member and [deliveryId] is `null`. To deduplicate, key on the webhook plus
- * [deliveryId] from a [SignatureVersion.V2] result only, keep it at least 24 hours and as long
- * as the webhook retries, and mark it done after the work succeeded (CONTRACT.md §13.3 rule 7).
+ * `"event"` member and [deliveryId] is `null`; AXIAM's user events have no such member, and the
+ * `X-Axiam-Event` header must not be read in its place. To deduplicate, key on the webhook plus
+ * [deliveryId] from a [SignatureVersion.V2] result only: claim it atomically with a short lease
+ * before the work, and extend it to at least 24 hours, and as long as the webhook retries, after
+ * the work succeeded (CONTRACT.md §13.3 rule 7).
  *
  * A plain `class` (not `data class`): [ByteArray]'s structural equality
  * requires [Arrays.equals]/`contentEquals`, which a synthesized data-class
