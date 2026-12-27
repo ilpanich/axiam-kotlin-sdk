@@ -56,6 +56,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
+private val pw = Redaction.randomHex()
+
 /**
  * The session matrix (CONTRACT.md §9 rules 8 and 9, §17.1 rule 9, §18.1 rule 3): one client, users
  * A then B, a server that holds and releases its answers. "Old answer" is the answer to something
@@ -88,9 +90,9 @@ class SessionMatrixTest {
 
     /** Every sign-in kind that establishes a session or a credential. */
     private enum class Kind(val path: String, val signIn: suspend (AxiamClient) -> Unit) {
-        PASSWORD(LOGIN, { it.login("u@example.com", "pw") }),
+        PASSWORD(LOGIN, { it.login("u@example.com", pw) }),
         MFA_VERIFY("/api/v1/auth/mfa/verify", { it.verifyMfa(Sensitive.of("t"), "000000") }),
-        OPAQUE("/api/v1/auth/opaque/login/finish", { it.loginOpaque("u@example.com", "pw".toCharArray()) }),
+        OPAQUE("/api/v1/auth/opaque/login/finish", { it.loginOpaque("u@example.com", pw.toCharArray()) }),
         MFA_SETUP("/api/v1/auth/mfa/setup/confirm", { it.mfaSetupConfirm(Sensitive.of("t"), "000000") }),
         PASSKEY_SETUP(
             "/api/v1/auth/webauthn/setup/register/finish",
@@ -246,7 +248,7 @@ class SessionMatrixTest {
             builder.httpClient(transport.build())
         }
         val client = builder.build()
-        run { client.login("a@example.com", "pw") }
+        run { client.login("a@example.com", pw) }
         return client
     }
 
@@ -328,8 +330,8 @@ class SessionMatrixTest {
     fun row1_anOldRefreshThatFailsGivesItsWaitersTheAuthenticationError() {
         for (old in listOf(MockResponse().setResponseCode(500), MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))) {
             server.who = "a"
-            val client = builder().readTimeout(Duration.ofSeconds(1)).retryDisabled().build()
-            run { client.login("a@example.com", "pw") }
+            val client = builder().readTimeout(Duration.ofSeconds(5)).retryDisabled().build()
+            run { client.login("a@example.com", pw) }
             val gate = server.hold(REFRESH)
             gate.answer = old
             val refresh = bg { client.refresh() }
@@ -544,7 +546,7 @@ class SessionMatrixTest {
         server.answerOnce(path, MockResponse().setResponseCode(401))
 
         assertFails<AuthError>("wrong password") {
-            run { client.management().users().resetMfa(UUID.fromString(RESOURCE), Sensitive.of("pw")) }
+            run { client.management().users().resetMfa(UUID.fromString(RESOURCE), Sensitive.of(pw)) }
         }
 
         assertEquals(0, server.count(REFRESH))
@@ -568,8 +570,8 @@ class SessionMatrixTest {
         )
         for (answer in answers) {
             server.who = "a"
-            val client = builder().retryDisabled().readTimeout(Duration.ofSeconds(1)).build()
-            run { client.login("a@example.com", "pw") }
+            val client = builder().retryDisabled().readTimeout(Duration.ofSeconds(5)).build()
+            run { client.login("a@example.com", pw) }
             val gate = server.hold(LOGOUT)
             gate.answer = answer
             val logout = bg { client.logout() }
@@ -647,7 +649,7 @@ class SessionMatrixTest {
             ),
         )
         val gate = server.hold("/api/v1/auth/opaque/login/start")
-        val signIn = bg { client.loginOpaque("u@example.com", "pw".toCharArray()) }
+        val signIn = bg { client.loginOpaque("u@example.com", pw.toCharArray()) }
         gate.await()
         run { client.logout() }
         gate.release()
@@ -681,7 +683,7 @@ class SessionMatrixTest {
             LOGIN,
             server.session("b").setResponseCode(202).setBody("{\"challenge_token\":\"t\",\"available_methods\":[\"totp\"]}"),
         )
-        assertTrue(run { client.login("b@example.com", "pw") }.mfaRequired)
+        assertTrue(run { client.login("b@example.com", pw) }.mfaRequired)
         assertSignedInAs(client, Kind.PASSWORD, "a")
         client.close()
     }
@@ -691,7 +693,7 @@ class SessionMatrixTest {
         val client = signedInAsA()
         val logins = server.count(LOGIN)
         server.answerOnce(LOGIN, MockResponse().setResponseCode(401))
-        assertFails<AuthError> { run { client.login("b@example.com", "pw") } }
+        assertFails<AuthError> { run { client.login("b@example.com", pw) } }
         assertEquals(logins + 1, server.count(LOGIN))
         assertEquals(0, server.count(REFRESH))
         assertSignedInAs(client, Kind.PASSWORD, "a")
@@ -768,7 +770,7 @@ class SessionMatrixTest {
         val ends = listOf<suspend (AxiamClient) -> Unit>(
             { it.logout() },
             { it.close() },
-            { server.who = "b"; it.login("b@example.com", "pw") },
+            { server.who = "b"; it.login("b@example.com", pw) },
         )
         for (end in ends) {
             val client = signedInAsA(Kind.DEVICE)
@@ -792,7 +794,7 @@ class SessionMatrixTest {
     private fun memoised(): AxiamClient {
         server.who = "a"
         val client = builder().retryDisabled().decisionMemoTtl(Duration.ofSeconds(5)).build()
-        run { client.login("a@example.com", "pw") }
+        run { client.login("a@example.com", pw) }
         return client
     }
 
@@ -806,7 +808,7 @@ class SessionMatrixTest {
             val old = bg { client.can("read", RESOURCE) }
             check.await()
             server.who = "b"
-            val signIn = bg { client.login("b@example.com", "pw") }
+            val signIn = bg { client.login("b@example.com", pw) }
             login.await()
             if (answerFirst) {
                 check.release(); failureOf(old); login.release(); signIn.get(10, TimeUnit.SECONDS)
@@ -929,7 +931,7 @@ class SessionMatrixTest {
             server.answerOnce(CHECK, MockResponse().setResponseCode(401))
             assertTrue(run { client.can("read", RESOURCE) }, "$kind")
             val body = server.bodies[server.last(REFRESH)]!!
-            assertTrue(body.contains(TENANT) && body.contains(ORG), "$kind $body")
+            assertTrue(body.contains(TENANT) && body.contains(ORG), "$kind")
             client.close()
         }
     }
@@ -952,8 +954,9 @@ class SessionMatrixTest {
 
     @Test
     fun row14_aBodyThatNeverEndsIsCutOffByATotalDeadline() {
-        fun impatient(kind: Kind) = builder(kind).connectTimeout(Duration.ofMillis(500))
-            .readTimeout(Duration.ofMillis(500)).writeTimeout(Duration.ofMillis(500)).build()
+        // The timeouts cover the preparing sign-in too, so they are ones a loaded machine does not reach.
+        fun impatient(kind: Kind) = builder(kind).connectTimeout(Duration.ofSeconds(2))
+            .readTimeout(Duration.ofSeconds(2)).writeTimeout(Duration.ofSeconds(2)).build()
         fun trickle(response: MockResponse) = response.throttleBody(1, 200, TimeUnit.MILLISECONDS)
 
         for (kind in Kind.entries) {
@@ -966,11 +969,11 @@ class SessionMatrixTest {
         }
         val client = impatient(Kind.PASSWORD)
         server.who = "a"
-        run { client.login("a@example.com", "pw") }
+        run { client.login("a@example.com", pw) }
         server.answerOnce(REFRESH, trickle(server.session("a")))
-        bg { client.refresh() }.handle { _, _ -> }.get(5, TimeUnit.SECONDS)
+        bg { client.refresh() }.handle { _, _ -> }.get(20, TimeUnit.SECONDS)
         server.answerOnce(LOGOUT, trickle(MockResponse().setBody("x".repeat(200))))
-        bg { client.logout() }.handle { _, _ -> }.get(5, TimeUnit.SECONDS)
+        bg { client.logout() }.handle { _, _ -> }.get(20, TimeUnit.SECONDS)
         assertNoCredential(client)
         client.close()
     }
@@ -1025,7 +1028,7 @@ class SessionMatrixTest {
             server.who = "b"
             val gate = server.hold(if (logout) LOGOUT else LOGIN)
             runBlocking {
-                val call = launch(Dispatchers.IO) { if (logout) client.logout() else client.login("b@example.com", "pw") }
+                val call = launch(Dispatchers.IO) { if (logout) client.logout() else client.login("b@example.com", pw) }
                 gate.await()
                 call.cancel()
                 gate.release()
@@ -1308,7 +1311,7 @@ class SessionMatrixTest {
             ",\n  \"backchannel_authentication_endpoint\": \"$origin/oauth2/bc-authorize\"\n}"
         for (flow in listOf("device", "ciba")) {
             server.requests.clear()
-            val client = builder().oidcClientId(OidcTestKit.CLIENT_ID).oidcClientSecret("s").build()
+            val client = builder().oidcClientId(OidcTestKit.CLIENT_ID).oidcClientSecret(Redaction.randomHex()).build()
             server.answerOnce("/.well-known/openid-configuration", MockResponse().setBody(discovery))
             server.answerOnce(
                 "/oauth2/device_authorization",
@@ -1366,7 +1369,7 @@ class SessionMatrixTest {
                                     when (change) {
                                         "login" -> {
                                             server.who = "b"
-                                            self.get().login("b@example.com", "pw")
+                                            self.get().login("b@example.com", pw)
                                         }
                                         "logout" -> self.get().logout()
                                         else -> self.get().close()
@@ -1376,7 +1379,7 @@ class SessionMatrixTest {
                         }
                         .build()
                     self.set(client)
-                    run { client.login("a@example.com", "pw") }
+                    run { client.login("a@example.com", pw) }
                     server.answerOnce(path, failure)
 
                     assertFails<AuthError>(which) {

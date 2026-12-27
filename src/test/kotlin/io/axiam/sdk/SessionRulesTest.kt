@@ -48,6 +48,8 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+private val pw = Redaction.randomHex()
+
 /**
  * Session rules of contract 9 and 17 that the matrix did not yet cover: the late 401, sign-ins
  * ordered by start, polls bound to their session, the principal tenant, a device token's logout
@@ -219,7 +221,7 @@ class SessionRulesTest {
     @Test
     fun aLate401ForAnEarlierTokenIsReplayedWithoutASecondRefresh() {
         for (path in listOf(CHECK, USERS)) {
-            run { client.login("a@example.com", "pw") }
+            run { client.login("a@example.com", pw) }
             server.requests.clear()
             val rotated = token("a", 1200)
             val gate = server.hold(path)
@@ -245,9 +247,9 @@ class SessionRulesTest {
     @Test
     fun aSignInThatCompletesAfterALaterOneWasAdoptedIsNotAdopted() {
         val gate = server.hold(LOGIN)
-        val older = bg { client.login("a@example.com", "pw") }
+        val older = bg { client.login("a@example.com", pw) }
         gate.await()
-        run { client.login("b@example.com", "pw") }
+        run { client.login("b@example.com", pw) }
         gate.released.countDown()
 
         assertTrue(failureOf(older) is AuthError, "${failureOf(older)}")
@@ -258,10 +260,10 @@ class SessionRulesTest {
     @Test
     fun aLaterSignInThatFailsDoesNotStopTheEarlierOne() {
         val gate = server.hold(LOGIN)
-        val older = bg { client.login("a@example.com", "pw") }
+        val older = bg { client.login("a@example.com", pw) }
         gate.await()
         server.answerOnce(LOGIN, MockResponse().setResponseCode(401))
-        assertTrue(failure { client.login("b@example.com", "pw") } is AuthError)
+        assertTrue(failure { client.login("b@example.com", pw) } is AuthError)
         gate.released.countDown()
 
         assertEquals(null, failureOf(older))
@@ -278,8 +280,8 @@ class SessionRulesTest {
         installFakeOpaque()
         try {
             val signIns = listOf<Pair<String, suspend () -> Any>>(
-                LOGIN to { client.login("a@example.com", "pw") },
-                "/api/v1/auth/opaque/login/finish" to { client.loginOpaque("a@example.com", "pw".toCharArray()) },
+                LOGIN to { client.login("a@example.com", pw) },
+                "/api/v1/auth/opaque/login/finish" to { client.loginOpaque("a@example.com", pw.toCharArray()) },
             )
             for ((path, signIn) in signIns) {
                 for (challenge in challenges) {
@@ -288,7 +290,7 @@ class SessionRulesTest {
                     gate.answer = challenge
                     val older = bg { signIn() }
                     gate.await()
-                    run { client.login("b@example.com", "pw") }
+                    run { client.login("b@example.com", pw) }
                     gate.released.countDown()
 
                     assertTrue(failureOf(older) is AuthError, "$path ${failureOf(older)}")
@@ -313,7 +315,7 @@ class SessionRulesTest {
                 MockResponse().setResponseCode(403)
                     .setBody("{\"mfa_setup_required\":true,\"setup_token\":\"st\"}"),
             )
-            val result = run { client.loginOpaque("a@example.com", "pw".toCharArray()) }
+            val result = run { client.loginOpaque("a@example.com", pw.toCharArray()) }
             assertTrue(result.mfaSetupRequired)
             assertEquals("st", result.setupToken?.expose())
         } finally {
@@ -335,7 +337,7 @@ class SessionRulesTest {
             gate.answer = session("a", token("a"))
             val older = bg { step() }
             gate.await()
-            run { client.login("b@example.com", "pw") }
+            run { client.login("b@example.com", pw) }
             gate.released.countDown()
 
             assertTrue(failureOf(older) is AuthError, "$path ${failureOf(older)}")
@@ -355,7 +357,7 @@ class SessionRulesTest {
         val calls = listOf<Triple<String, Boolean, suspend () -> Any?>>(
             Triple("/api/v1/auth/mfa/enroll", true, { client.mfaEnroll() }),
             Triple("/api/v1/auth/webauthn/register/start", true, { client.webauthnRegisterStart() }),
-            Triple("/api/v1/auth/opaque/register/start", true, { client.opaqueEnrollmentForSelf("pw".toCharArray()) }),
+            Triple("/api/v1/auth/opaque/register/start", true, { client.opaqueEnrollmentForSelf(pw.toCharArray()) }),
             Triple("/api/v1/users/me/resend-verification", true, { client.resendOwnVerification() }),
             Triple("/api/v1/auth/resend-verification", true, { client.resendVerification("a@example.com", id) }),
             Triple("/api/v1/auth/reset", true, { client.requestPasswordReset(PasswordResetRequest("a@example.com")) }),
@@ -379,7 +381,7 @@ class SessionRulesTest {
         val expected = mutableListOf<String>()
         val received = mutableListOf<String>()
         for ((path, replayed, call) in calls) {
-            run { client.login("a@example.com", "pw") }
+            run { client.login("a@example.com", pw) }
             server.requests.clear()
             server.answerOnce(path, MockResponse().setResponseCode(401))
             server.answerOnce(REFRESH, session("a", token("a", 1200)))
@@ -419,16 +421,16 @@ class SessionRulesTest {
             },
         )
         val changes = listOf<Pair<Boolean, suspend () -> Unit>>(
-            true to { client.login("b@example.com", "pw") },
+            true to { client.login("b@example.com", pw) },
             true to { client.logout() },
             // a client that held no session is bound to that state
-            false to { client.login("a@example.com", "pw") },
+            false to { client.login("a@example.com", pw) },
         )
         for (loop in loops) {
             for ((signedIn, change) in changes) {
                 client.close()
                 client = builder().build()
-                if (signedIn) run { client.login("a@example.com", "pw") }
+                if (signedIn) run { client.login("a@example.com", pw) }
                 server.requests.clear()
 
                 val failed = failure { loop(ActingClock(change)) }
@@ -446,12 +448,12 @@ class SessionRulesTest {
             { client.cibaPoll(CibaPollParams(Sensitive.of("r"))) },
         )
         for (poll in polls) {
-            run { client.login("a@example.com", "pw") }
+            run { client.login("a@example.com", pw) }
             val gate = server.hold(TOKEN)
             gate.answer = tokens("profile")
             val call = bg { poll() }
             gate.await()
-            run { client.login("b@example.com", "pw") }
+            run { client.login("b@example.com", pw) }
             gate.released.countDown()
 
             assertTrue(failureOf(call) is AuthError, "${failureOf(call)}")
@@ -467,11 +469,11 @@ class SessionRulesTest {
             { client.webauthnDiscoverableFinish(Sensitive.of("t"), "{}") },
         )
         for (ending in endings) {
-            run { client.login("a@example.com", "pw") }
+            run { client.login("a@example.com", pw) }
             run { ending() }
             server.requests.clear()
 
-            val failed = failure { client.opaqueEnrollmentForSelf("pw".toCharArray()) }
+            val failed = failure { client.opaqueEnrollmentForSelf(pw.toCharArray()) }
 
             assertTrue(failed is NetworkError && failed.message!!.contains("principal tenant"), "$failed")
             assertEquals(0, server.requests.size)
@@ -513,7 +515,7 @@ class SessionRulesTest {
             "/api/v1/auth/webauthn/authenticate/discoverable/finish" to
                 { client.webauthnDiscoverableFinish(Sensitive.of("t"), "{}") },
         )
-        run { client.login("a@example.com", "pw") }
+        run { client.login("a@example.com", pw) }
         val accepted = mutableListOf<String>()
         for ((path, signIn) in signIns) {
             for (answer in listOf(
@@ -584,13 +586,13 @@ class SessionRulesTest {
             val held = HeldSend(path)
             client.close()
             client = builder().httpClient(okhttp3.OkHttpClient.Builder().addInterceptor(held).build()).build()
-            run { client.login("a@example.com", "pw") }
+            run { client.login("a@example.com", pw) }
             server.requests.clear()
             val call = bg<Any?> {
                 if (path == CHECK) client.can("read", ORG) else client.management().users().listAll()
             }
             assertTrue(held.created.await(10, TimeUnit.SECONDS))
-            run { client.login("b@example.com", "pw") }
+            run { client.login("b@example.com", pw) }
             held.release.countDown()
 
             assertTrue(failureOf(call) is AuthError, "$path ${failureOf(call)}")
@@ -604,7 +606,7 @@ class SessionRulesTest {
     fun aDecisionStoredWhileLogoutBeginsDoesNotSurviveIt() {
         client.close()
         client = builder().decisionMemoTtl(Duration.ofSeconds(5)).build()
-        run { client.login("a@example.com", "pw") }
+        run { client.login("a@example.com", pw) }
         val session = field(client, "session")
         val lock = field(session, "commitLock")
         var logout: Thread? = null
