@@ -3110,7 +3110,7 @@ class AxiamClient private constructor(
         currentPassword: Sensitive<String>,
     ): ProviderLinkResult = linkProviderIdToken(provider, idToken, nonce.raw, currentPassword)
 
-    // Contract 1.75, §38.1 rules 14 to 18. Each of these is sent once: no refresh, no replay, no
+    // Contract 1.75, §38.1 rules 14 to 19. Each of these is sent once: no refresh, no replay, no
     // redirect. The SDK chooses no proof and starts no step-up, sign-in or accept of its own.
 
     /**
@@ -3119,7 +3119,9 @@ class AxiamClient private constructor(
      *
      * [linkId] is a link whose [io.axiam.sdk.account.LinkedProvider.canStepUp] is `true`. As with
      * [startProviderLink], send the browser to the returned URL, and compare `state` at the
-     * callback before you call [completeProviderLinkStepUp] on this same client.
+     * callback before you call [completeProviderLinkStepUp] on this same client. The callback can
+     * carry `error` instead of `code`, an open set (`another_identity`, `sign_in_time_missing`,
+     * `sign_in_too_old`, `provider_error`, the provider's own codes).
      */
     suspend fun startProviderLinkStepUp(linkId: UUID, redirectUri: String): ProviderLinkStart {
         ensureOpen()
@@ -3129,14 +3131,20 @@ class AxiamClient private constructor(
     /**
      * `POST /api/v1/users/me/federation-links/step-up/complete` (§38.1 rule 14) — the token for
      * [LinkProof.stepUpToken]. `403` with [io.axiam.sdk.errors.AuthzError.error]
-     * `step_up_unavailable` and a `reasonCode` when the provider does not show a new sign-in.
+     * `step_up_unavailable` and a `reasonCode` when the provider does not show a new sign-in. For
+     * `sign_in_too_old`, sign out at the provider and try again; for `sign_in_time_missing`, use
+     * another linked provider or a password.
      */
     suspend fun completeProviderLinkStepUp(state: String, code: Sensitive<String>): ProviderLinkStepUp {
         ensureOpen()
         return providerLinks.completeStepUp(state, code)
     }
 
-    /** [startProviderLink] with a [proof] of either kind (§38.1 rule 15). */
+    /**
+     * [startProviderLink] with a [proof] of either kind (§38.1 rule 15). `403` with `reasonCode`
+     * `managed_by_provider`: a provider manages the account, and only an administrator can change its
+     * links or invite the person ([invitationToken]). Not to be sent again.
+     */
     suspend fun startProviderLinkWithProof(
         federationConfigId: UUID,
         redirectUri: String,

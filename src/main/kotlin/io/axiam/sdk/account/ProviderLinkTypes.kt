@@ -97,12 +97,17 @@ data class LinkableProvider(
  *   open set): `reset_mail`, `verify_email_first` or `administrator`. Whether an account without a
  *   password can set one by "forgot password" depends on its providers. Show the server's message,
  *   or use this value; do not add advice of your own
+ * @property managed whether a provider manages the account (§38.1 rule 19); `false` when an older
+ *   server does not say. Then only an administrator can change the links, or invite the person to
+ *   add one: any other change is a `403` with `reasonCode` `managed_by_provider`, whatever [stepUp]
+ *   and [LinkedProvider.canStepUp] say. Leave the decision to the server
  */
 data class MyProviderLinks(
     val links: List<LinkedProvider>,
     val providers: List<LinkableProvider>,
     val stepUp: String? = null,
     val firstPassword: String? = null,
+    val managed: Boolean = false,
 ) {
     /** The constructor of 1.7.1, for compiled callers. */
     @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
@@ -113,7 +118,7 @@ data class MyProviderLinks(
     fun copy(
         links: List<LinkedProvider> = this.links,
         providers: List<LinkableProvider> = this.providers,
-    ): MyProviderLinks = MyProviderLinks(links, providers, stepUp, firstPassword)
+    ): MyProviderLinks = MyProviderLinks(links, providers, stepUp, firstPassword, managed)
 }
 
 /**

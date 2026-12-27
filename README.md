@@ -79,9 +79,23 @@ client.startProviderLinkWithProof(providerId, callbackUrl, LinkProof.stepUpToken
 
 `LinkProof.password(...)` is the other proof; `unlinkProviderWithProof` and `linkProviderIdTokenWithProof` take one
 too. The SDK never chooses a proof or starts a step-up. A `403` is an `AuthzError` with `error` (`step_up_required`,
-`step_up_unavailable`), `reasonCode` and `serverMessage`. Whether an account without a password can set one by
-"forgot password" depends on its providers. Show the server's message, or use `firstPassword` of
-`listMyProviderLinks()`; do not add advice of your own.
+`step_up_unavailable`), `reasonCode` and `serverMessage`. Show the server's message; do not add advice of your own.
+What helps after `step_up_unavailable`, by `reasonCode` (an open set):
+
+| `reasonCode` | What helps |
+|---|---|
+| `sign_in_too_old` | sign out at the provider, then try again |
+| `sign_in_time_missing`, `provider_cannot_prove_sign_in` | another linked provider, or a password (`firstPassword` of `listMyProviderLinks()` says how to get one) |
+| `managed_by_provider` | only an administrator can change the links |
+
+At the callback the provider can return `error` instead of `code`: `another_identity`, `sign_in_time_missing`,
+`sign_in_too_old`, `provider_error` or a code of its own (an open set).
+
+*An account managed by its provider* (rule 19). `managed` of `listMyProviderLinks()` is `true` (`false` from a server
+that does not send it). Its links are changed by an administrator only; every change by the person is `403`
+`managed_by_provider`, whatever `stepUp` and `canStepUp` say. The SDK refuses nothing by itself, and an application
+should not either: an administrator's invitation (`invitationToken`) still works. Do not offer "forgot password" as a
+way out.
 
 *Native link, new code* (rule 16). Call `startNativeProviderLink(provider)` first, give `nonceSha256` to the
 provider's SDK and ask it for a new sign-in, then

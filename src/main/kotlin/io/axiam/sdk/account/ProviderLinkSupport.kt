@@ -29,7 +29,7 @@ import java.io.IOException
 import java.util.UUID
 
 /**
- * The wire half of CONTRACT.md §38 rows 1 and 3, and its rules 14 to 18: linking a sign-in provider to the
+ * The wire half of CONTRACT.md §38 rows 1 and 3, and its rules 14 to 19: linking a sign-in provider to the
  * signed-in account. [io.axiam.sdk.AxiamClient] holds one and exposes its operations.
  *
  * Everything here rides the client's ONE OkHttp client, and so its one §4 cookie jar: the
@@ -63,6 +63,7 @@ internal class ProviderLinkSupport(
                 providers = array(op, wire, "providers").map { linkable(op, it) },
                 stepUp = optional(wire, "step_up"),
                 firstPassword = optional(wire, "first_password"),
+                managed = (wire["managed"] as? JsonPrimitive)?.booleanOrNull == true,
             )
         }
     }

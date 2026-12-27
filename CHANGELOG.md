@@ -34,6 +34,9 @@ Additive; the released operations send the same requests.
   `acceptProviderLinkOffer(offer, proof?)`.
 - `MyProviderLinks` has `stepUp` and `firstPassword`, `LinkedProvider` has `canStepUp`; all optional.
   The 1.7.1 constructors and `copy` functions stay for compiled callers.
+- **`MyProviderLinks.managed`**: a provider manages the account, so the person cannot change its links
+  (`403` with `reasonCode` `managed_by_provider`) unless an administrator invited them. `false` for an
+  older server. The SDK refuses nothing by itself.
 - `AuthzError.serverMessage` and `AuthError.reasonCode`. New types `ProviderLinkStepUp`,
   `NativeProviderLinkStart`, `ProviderLinkOffer`.
 - An answer of a link operation that is not JSON is reported without the parser's own message, which

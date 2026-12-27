@@ -33,7 +33,7 @@ import java.util.logging.LogRecord
 import java.util.logging.Logger
 
 /**
- * CONTRACT.md §38 rules 14 to 18 (contract 1.75): step-up at a linked provider, native attempts
+ * CONTRACT.md §38 rules 14 to 19 (contract 1.75): step-up at a linked provider, native attempts
  * that start at the server, and the link offers of a refused provider sign-in.
  *
  * Every secret is generated at run time and no assertion prints one.
@@ -231,10 +231,33 @@ class LinkOfferAndProofTest : ManagementTestBase() {
         assertEquals(listOf("pigeon", "by_post"), listOf(unknown.stepUp, unknown.firstPassword))
         assertEquals(true, unknown.links.single().canStepUp)
 
-        // A server older than 1.75 says none of it.
+        // AXIAM 1.7.1 and earlier say none of it.
         mount("GET", links, 200, """{"links":[${link()}],"providers":[],"first_password":null}""")
         val old = client.listMyProviderLinks()
         assertEquals(listOf(null, null, null), listOf(old.stepUp, old.firstPassword, old.links.single().canStepUp))
+    }
+
+    @Test
+    fun `managed is read, and false for a server that does not send it`() = runBlocking {
+        for ((member, expected) in listOf(
+            ""","managed":true""" to true,
+            ""","managed":false""" to false,
+            ""","managed":null""" to false,
+            "" to false,
+        )) {
+            mount("GET", links, 200, """{"links":[${link()}],"providers":[],"step_up":"password"$member}""")
+            assertEquals(expected, client.listMyProviderLinks().managed, member)
+        }
+    }
+
+    @Test
+    fun `managed refuses nothing here, a start with an invitation is still sent`() = runBlocking {
+        mount("GET", links, 200, """{"links":[${link()}],"providers":[],"step_up":"password","managed":true}""")
+        val start = mount("POST", "$links/start", 200, started)
+        assertTrue(client.listMyProviderLinks().managed)
+        client.startProviderLink(configId, callback, Sensitive.of(password), Sensitive.of(invitation))
+        assertEquals(1, start.calls())
+        assertTrue("invitation_token" in start.last().json().keys)
     }
 
     private class Refusal(val status: Int, val type: Class<*>, val error: String, val reasonCode: String? = null) {
@@ -251,6 +274,7 @@ class LinkOfferAndProofTest : ManagementTestBase() {
         Refusal(403, AuthzError::class.java, "step_up_unavailable", "provider_cannot_prove_sign_in"),
         Refusal(403, AuthzError::class.java, "step_up_unavailable", "sign_in_time_missing"),
         Refusal(403, AuthzError::class.java, "step_up_unavailable", "sign_in_too_old"),
+        Refusal(403, AuthzError::class.java, "step_up_unavailable", "managed_by_provider"),
         Refusal(404, NotFoundError::class.java, "not_found"),
         Refusal(409, ConflictError::class.java, "conflict", "signed_in_to_another_account"),
         Refusal(409, ConflictError::class.java, "conflict"),
