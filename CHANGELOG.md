@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sign-in, the OPAQUE operations, discoverable passkey sign-in and the password reset request sent it
   as `tenant_slug`, which the server does not accept.
 
+### Added
+
+- `OpaqueEnrollment.toManagementModel()` gives the type `CreateUserRequest.opaque` takes.
+
 ### Fixed: what a sign-in sends, and what a late or an OPAQUE one answers (contract 1.75)
 
 - **A sign-in no longer sends the previous session**: its access, refresh and CSRF cookies, bearer token and

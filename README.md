@@ -1992,6 +1992,13 @@ val enrolment = client.opaqueEnrollment(newPassword)
 requestBody["opaque"] = enrolment.toJson()
 ```
 
+The typed management API takes its own type for the same two values; convert with
+`toManagementModel()`:
+
+```kotlin
+val body = request.copy(opaque = enrolment.toManagementModel()) // a CreateUserRequest
+```
+
 Note the parameters that are gone. There is no `identity`: the SRP version
 required the account's canonical **username**, an email there produced a verifier
 no login could ever satisfy — and renaming a user invalidated their verifier
