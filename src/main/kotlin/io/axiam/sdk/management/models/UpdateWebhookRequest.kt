@@ -19,9 +19,16 @@ import kotlinx.serialization.Serializable
  * @property enabled the server's enabled field
  * @property events the server's events field
  * @property retryPolicy the server's retry_policy field
- * @property secret New HMAC-SHA256 shared secret (D-02 secret rotation). Encrypted server-side
- *     with AES-256-GCM before storage; omit to leave the existing secret untouched. -- SECRET:
- *     redacted from toString and from every rendering except the one request body it is sent in
+ * @property secret New shared secret (D-02 secret rotation). Encrypted server-side with
+ *     AES-256-GCM before storage; omit to leave the existing secret untouched. The replaced secret
+ *     keeps signing beside the new one for `secret_grace_secs`. Sending the current secret again
+ *     changes nothing, except that with a `secret_grace_secs` of `0` it ends an open window. --
+ *     SECRET: redacted from toString and from every rendering except the one request body it is
+ *     sent in
+ * @property secretGraceSecs How long the replaced secret keeps signing, in seconds: 0 to
+ *     604800 (seven days), 86400 (a day) when left out. `0` ends it at once, for a receiver that
+ *     is no longer trusted; with the current secret, `0` ends the window an earlier change opened,
+ *     and changes no secret. Only together with `secret`.
  * @property url the server's url field
  */
 @Serializable
@@ -30,5 +37,6 @@ data class UpdateWebhookRequest(
     @SerialName("events") val events: List<String>? = null,
     @SerialName("retry_policy") val retryPolicy: RetryPolicy? = null,
     @SerialName("secret") val secret: @Contextual Sensitive<String>? = null,
+    @SerialName("secret_grace_secs") val secretGraceSecs: Int? = null,
     @SerialName("url") val url: String? = null,
 )

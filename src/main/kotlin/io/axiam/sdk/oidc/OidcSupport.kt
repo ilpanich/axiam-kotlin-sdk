@@ -1692,6 +1692,7 @@ internal class OidcSupport(
             "scope" to params.scopes?.takeIf { it.isNotEmpty() }?.joinToString(" "),
             "audience" to params.audience,
             "resource" to params.resource,
+            "axiam_client_ip" to params.clientIp,
             "client_id" to requireClientId(),
             "client_secret" to requireClientSecret("tokenExchange"),
         )

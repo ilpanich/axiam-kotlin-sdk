@@ -62,6 +62,11 @@ object TokenExchangeExample {
                         scopes = listOf("orders:read"),
                         audience = "orders-service",
                         tenantId = tenantId,
+                        // Optional: the user's address as this gateway saw it, for the
+                        // server's audit log. Nothing is decided on it. Take it from the
+                        // connection or from a proxy you trust; the SDK never reads a
+                        // header for you (§15.2 rule 11).
+                        clientIp = System.getenv("AXIAM_CLIENT_IP"),
                     ),
                 )
             } catch (e: OAuthProtocolError) {

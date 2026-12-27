@@ -91,8 +91,8 @@ class PrivacyApi internal constructor(
     /**
      * **Public endpoint** (token-authenticated; listed in `PUBLIC_PATHS`). Validates the
      * single-use cancel token; if the deletion is still pending and within the grace window,
-     * aborts it and re-enables the account (D-09). A second call with the same token is rejected
-     * (single-use).
+     * aborts it and returns the account to its former status (D-09). A second call with the same
+     * token is rejected (single-use).
      *
      * Issues `GET /api/v1/auth/account/delete/cancel`.
      *

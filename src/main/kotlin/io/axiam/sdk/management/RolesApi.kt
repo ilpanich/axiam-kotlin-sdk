@@ -146,8 +146,8 @@ class RolesApi internal constructor(
      * Lists this role's user assignments (the inverse of `GET /users/{user_id}/roles`). Used by
      * the role detail page's members panel. Directly-assigned users only — a user who reaches this
      * role through a group is not a member of it and has no grant here to revoke. `resource_id`
-     * says whether the grant is global or applies only under one resource; `has_role` is
-     * `UNIQUE(in, out)`, so each user appears at most once.
+     * says whether the grant is global or applies only under one resource. A user who holds the
+     * role on several resources appears once per assignment.
      *
      * Issues `GET /api/v1/roles/{role_id}/users`.
      *

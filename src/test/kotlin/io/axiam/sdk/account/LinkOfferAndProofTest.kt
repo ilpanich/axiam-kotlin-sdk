@@ -465,6 +465,8 @@ class LinkOfferAndProofTest : ManagementTestBase() {
         assertNotNull(ConflictError::class.java.getMethod("getReasonCode"))
         assertFalse(LinkedProvider::class.java.getMethod("copy", uuid, uuid, string, string, string, string, string).isBridge)
         assertNotNull(MyProviderLinks::class.java.getMethod("copy", List::class.java, List::class.java))
+        assertEquals(link, io.axiam.sdk.compiledCopy(link, 7))
+        assertEquals(list, io.axiam.sdk.compiledCopy(list, 2))
     }
 
     private fun render(t: Throwable): String =

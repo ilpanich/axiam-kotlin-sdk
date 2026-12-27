@@ -3488,6 +3488,7 @@ class AxiamClient private constructor(
         val principal = user.uuidOrNull("principal_tenant_id") ?: acting
         val principalSlug = user["principal_tenant_slug"]?.jsonPrimitive?.contentOrNull
         val orgId = user.uuidOrNull("org_id")
+        val tenantName = user["tenant_name"]?.jsonPrimitive?.contentOrNull
         // A present-but-empty list stays null: it would read as "reaches nothing",
         // the opposite of what an omitted field means here (§5.2.3).
         val reachable = (user["reachable_tenant_ids"] as? JsonArray)
@@ -3507,7 +3508,7 @@ class AxiamClient private constructor(
 
         return LoginScope(
             organizationLevel,
-            PrincipalScope(acting, principal, principalSlug, orgId, reachable),
+            PrincipalScope(acting, principal, principalSlug, orgId, reachable, tenantName),
             gate,
             principal,
         )

@@ -229,6 +229,24 @@ CALL_SITE_NOTES: dict[str, str] = {
         "is on the target's `state` (§31.3 rule 7). `409` while a run holds the "
         "claim, within five minutes of the last one, or for a disabled target."
     ),
+    "users.update": (
+        "`409` for `status` `Active` or `PendingVerification` on an account with an open "
+        "account-lock report (resolve it with `resolveLockReport`), and for any status write "
+        "on a `Deleted` or `Anonymized` account."
+    ),
+    "users.unlock": (
+        "Do not take `Active` for granted after it: a directory account can come back "
+        "`Inactive` (§27.17 (r))."
+    ),
+    "oauth2_clients.revoke_registration_token": (
+        "`404`: not a token of the acting tenant, or already cleaned up. `409`: the token has "
+        "been used; if a client was registered with it, delete that client. Repeating a "
+        "revocation succeeds (§27.1, contract 1.75)."
+    ),
+    "federation.update_config": (
+        "Setting or clearing `apple_team_id` and `apple_key_id` needs `client_secret` in the "
+        "same request, else `400` (§27.17 (h))."
+    ),
 }
 
 # Local checks a generated operation runs before any I/O, by name of a function
@@ -1062,11 +1080,18 @@ def emit_enum(name: str, schema: Any) -> str:
 # left as a hard requirement -- rather than the schema's literal "required".
 DEFAULT_TRUE_FIELDS = {"inherit"}
 
-# The same shape with the opposite default, keyed by (schema, member) because
+# The same shape with other defaults, keyed by (schema, member) because
 # the default is the contract's, per member. §27.15 note 6 (contract 1.60):
 # `FederationConfigResponse.allow_sha1_signatures` is required in the export,
 # but a server older than 1.0.0 sends none, and its absence means `false`.
-DEFAULT_FALSE_FIELDS = {("FederationConfigResponse", "allow_sha1_signatures")}
+#
+# §27.17 (p) (contract 1.75) adds three members that a server up to 1.7.1 omits.
+OLDER_SERVER_DEFAULTS = {
+    ("FederationConfigResponse", "allow_sha1_signatures"): ("false", "older than 1.0.0", "§27.15 note 6"),
+    ("FederationConfigResponse", "manages_accounts"): ("false", "older than 1.8.0", "§27.17 (p)"),
+    ("TokenExchangeTrustResponse", "allowed_client_ids"): ("emptyList()", "older than 1.8.0", "§27.17 (p)"),
+    ("TokenExchangeTrustResponse", "single_use"): ("false", "older than 1.8.0", "§27.17 (p)"),
+}
 
 
 def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
@@ -1103,10 +1128,11 @@ def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
             doc += (" -- NULL IS NOT ABSENT (§27.4 rule 5): `JsonNullable.Absent` (the "
                     "default) is not sent and was not received, `JsonNullable.Null` is an "
                     "explicit `null`, `JsonNullable.Value(x)` carries x.")
-        if (name, f["wire"]) in DEFAULT_FALSE_FIELDS and f["required"]:
-            doc += (" A server that omits this (older than 1.0.0) means `false`, which is "
+        if (name, f["wire"]) in OLDER_SERVER_DEFAULTS and f["required"]:
+            value, server, cite = OLDER_SERVER_DEFAULTS[(name, f["wire"])]
+            doc += (f" A server that omits this ({server}) means `{value}`, which is "
                     "this property's default rather than a decode failure on the whole "
-                    "response (CONTRACT §27.15 note 6).")
+                    f"response (CONTRACT {cite}).")
         if f["wire"] in DEFAULT_TRUE_FIELDS and f["required"]:
             doc += (" A server that omits this (older than contract 1.51) means `true` -- "
                     "reaches descendants -- which is this property's default rather than a "
@@ -1125,9 +1151,8 @@ def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
             # §27.13 S-10 rule 3: required-on-the-wire, defaulted here -- see
             # DEFAULT_TRUE_FIELDS. Neither nullable nor a hard requirement.
             default, nullable = " = true", ""
-        elif (name, f["wire"]) in DEFAULT_FALSE_FIELDS and f["required"] and f["type"] == "Boolean":
-            # §27.15 note 6: absent from an older server's response is `false`.
-            default, nullable = " = false", ""
+        elif (name, f["wire"]) in OLDER_SERVER_DEFAULTS and f["required"]:
+            default, nullable = f" = {OLDER_SERVER_DEFAULTS[(name, f['wire'])][0]}", ""
         elif f.get("explicit_null"):
             # EXPLICIT_NULL_FIELDS: absent is the default, and it is not null.
             default, nullable = " = JsonNullable.Absent", ""

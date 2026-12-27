@@ -14,8 +14,9 @@ import kotlinx.serialization.Serializable
  * @property events Event types to subscribe to (e.g. `&#91;"user.created",
  *     "auth.login"&#93;`).
  * @property retryPolicy the server's retry_policy field
- * @property secret HMAC-SHA256 shared secret for signing payloads. -- SECRET: redacted from
- *     toString and from every rendering except the one request body it is sent in
+ * @property secret Shared secret deliveries are signed with (HMAC-SHA256 for `v1`,
+ *     HMAC-SHA-512 for `v2`). -- SECRET: redacted from toString and from every rendering except
+ *     the one request body it is sent in
  * @property url The HTTPS URL to deliver events to.
  */
 @Serializable

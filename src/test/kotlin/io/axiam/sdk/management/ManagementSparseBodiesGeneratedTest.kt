@@ -463,6 +463,10 @@ class ManagementSparseBodiesGeneratedTest {
             TokenExchangeTrustRequest.serializer(), "accepted_audiences",
         )
         assertKeys(
+            TokenExchangeTrustRequest(allowedClientIds = emptyList()),
+            TokenExchangeTrustRequest.serializer(), "allowed_client_ids",
+        )
+        assertKeys(
             TokenExchangeTrustRequest(enabled = true),
             TokenExchangeTrustRequest.serializer(), "enabled",
         )
@@ -479,21 +483,27 @@ class ManagementSparseBodiesGeneratedTest {
             TokenExchangeTrustRequest.serializer(), "scope_map",
         )
         assertKeys(
+            TokenExchangeTrustRequest(singleUse = true),
+            TokenExchangeTrustRequest.serializer(), "single_use",
+        )
+        assertKeys(
             TokenExchangeTrustRequest(subjectMapping = "example"),
             TokenExchangeTrustRequest.serializer(), "subject_mapping",
         )
         assertKeys(
             TokenExchangeTrustRequest(
                 acceptedAudiences = emptyList(),
+                allowedClientIds = emptyList(),
                 enabled = true,
                 maxLifetimeSecs = 1L,
                 maxTokenAgeSecs = 1L,
                 scopeMap = kotlinx.serialization.json.JsonObject(emptyMap()),
+                singleUse = true,
                 subjectMapping = "example",
             ),
             TokenExchangeTrustRequest.serializer(),
-            "accepted_audiences", "enabled", "max_lifetime_secs", "max_token_age_secs",
-            "scope_map", "subject_mapping",
+            "accepted_audiences", "allowed_client_ids", "enabled", "max_lifetime_secs",
+            "max_token_age_secs", "scope_map", "single_use", "subject_mapping",
         )
         assertKeys(TokenExchangeTrustRequest(), TokenExchangeTrustRequest.serializer())
     }
@@ -660,6 +670,10 @@ class ManagementSparseBodiesGeneratedTest {
             UpdateFederationConfigRequest.serializer(), "idp_signing_cert_pem",
         )
         assertKeys(
+            UpdateFederationConfigRequest(managesAccounts = true),
+            UpdateFederationConfigRequest.serializer(), "manages_accounts",
+        )
+        assertKeys(
             UpdateFederationConfigRequest(metadataUrl = JsonNullable.Value("example")),
             UpdateFederationConfigRequest.serializer(), "metadata_url",
         )
@@ -711,6 +725,7 @@ class ManagementSparseBodiesGeneratedTest {
                 enabled = true,
                 idpMetadataSigningCertPem = JsonNullable.Value("example"),
                 idpSigningCertPem = JsonNullable.Value("example"),
+                managesAccounts = true,
                 metadataUrl = JsonNullable.Value("example"),
                 nativeLogin = NativeLoginTrustRequest(),
                 provider = "example",
@@ -726,8 +741,9 @@ class ManagementSparseBodiesGeneratedTest {
             "allowed_issuer_tenants", "apple_key_id", "apple_team_id", "attribute_map",
             "authorization_endpoint", "button_icon", "client_id", "client_secret",
             "enabled", "idp_metadata_signing_cert_pem", "idp_signing_cert_pem",
-            "metadata_url", "native_login", "provider", "provider_slug", "require_pkce",
-            "scopes", "token_endpoint", "token_exchange", "userinfo_endpoint",
+            "manages_accounts", "metadata_url", "native_login", "provider",
+            "provider_slug", "require_pkce", "scopes", "token_endpoint", "token_exchange",
+            "userinfo_endpoint",
         )
         assertKeys(UpdateFederationConfigRequest(), UpdateFederationConfigRequest.serializer())
         assertExplicitNull(UpdateFederationConfigRequest(appleKeyId = JsonNullable.Null), UpdateFederationConfigRequest.serializer(), "apple_key_id")
@@ -1260,6 +1276,10 @@ class ManagementSparseBodiesGeneratedTest {
             UpdateWebhookRequest.serializer(), "secret",
         )
         assertKeys(
+            UpdateWebhookRequest(secretGraceSecs = 1),
+            UpdateWebhookRequest.serializer(), "secret_grace_secs",
+        )
+        assertKeys(
             UpdateWebhookRequest(url = "example"),
             UpdateWebhookRequest.serializer(), "url",
         )
@@ -1269,10 +1289,12 @@ class ManagementSparseBodiesGeneratedTest {
                 events = emptyList(),
                 retryPolicy = RetryPolicy(backoffMultiplier = 1.0, initialDelaySecs = 1L, maxRetries = 1),
                 secret = Sensitive.of("example"),
+                secretGraceSecs = 1,
                 url = "example",
             ),
             UpdateWebhookRequest.serializer(),
-            "enabled", "events", "retry_policy", "secret", "url",
+            "enabled", "events", "retry_policy", "secret", "secret_grace_secs",
+            "url",
         )
         assertKeys(UpdateWebhookRequest(), UpdateWebhookRequest.serializer())
     }

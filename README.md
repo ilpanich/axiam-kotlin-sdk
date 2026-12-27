@@ -39,6 +39,24 @@ This SDK conforms to **contract 1.74**: CONTRACT.md §1–§7 including §6.2 an
 1.38 shape: all **thirteen** operations, including the four public "Sign in with X" entry points,
 as `suspend` functions on the same `AxiamClient`.
 
+**Contract 1.75 — second round of the audit (§34.19, §27.17).** `CONTRACT.md`, `openapi.json` and
+`management-registry.json` are now those of contract 1.75 (207 operations in 29 namespaces) and the §27 layer is
+regenerated. [CHANGELOG.md](CHANGELOG.md) lists what changed in this SDK; this is not a statement of conformance to
+1.75 as a whole. AXIAM 1.8.0 is the first server release that implements contract 1.75. The SDK also works with an
+older one, which does not have what is new:
+
+- `oauth2Clients.revokeRegistrationToken(tokenId)` ends an initial access token that has not been used (RFC 7591).
+  Repeating it succeeds. `404`: not a token of the tenant, or cleaned up. `409`: already used; delete the client that
+  was registered with it, if there is one. `listRegistrationTokens()` gives `revokedAt`.
+- `TokenExchangeParams.clientIp`: the end user's address, see [Token exchange](#token-exchange-15).
+- `managesAccounts` of a federation configuration, and `allowedClientIds` and `singleUse` of its `tokenExchange`
+  block. From a server up to AXIAM 1.7.1, which sends none of them, they read as `false`, an empty list and `false`.
+  On an update an omitted one keeps its stored value.
+- After a change of a webhook's `secret` the previous one keeps signing for `secretGraceSecs` (default one day);
+  `previousSecretExpiresAt` says until when.
+- `PrincipalScope.actingTenantName`: the display name of the acting tenant. A label to show; never compare it or send
+  it as a tenant. `null` when the server does not send it.
+
 **Contract 1.74 — security audit 2026-12-16 remediation (§34.18).** Re-vendored `CONTRACT.md`,
 `openapi.json` and `management-registry.json` (206 operations in 29 namespaces) and regenerated the §27 layer.
 (a) own-account step-up (§5.2 rule 4): `users.update` carries `UpdateUserRequest.currentPassword`
@@ -352,7 +370,7 @@ from `axiam` (contract 1.71) at `656b055` (`proto/` unchanged since 1.62; spec d
 `sha256:b405dda9…13639`), and the §27 surface is generated from them. See
 [MCP resource-server helpers](#mcp-resource-server-helpers-ioaxiamsdkmcp-28-opt-in) below for §28.
 
-**§27 is the Management API** — all 206 operations across 29 namespaces, with the §27.6 declarative
+**§27 is the Management API** — all 207 operations across 29 namespaces, with the §27.6 declarative
 layer (and, from contract 1.62, its `network` section). See [Management API](#management-api-27) below.
 
 **§24.6b — the linked-API ceremony helper — is deliberately absent, and this is not a capability
@@ -1319,6 +1337,11 @@ Most of what this method does is refuse to be helpful:
   unchanged — one request, no retry, never rewritten into an impersonation.
 - **No auto-narrowing after `invalid_scope`.** The server refuses rather than silently narrowing
   precisely so the caller finds out here.
+- **`clientIp` is a statement, not evidence** (§15.2 rule 11). Optional: the end user's address as your
+  backend saw it, one IPv4 or IPv6 address without a port. The server records it, marked as
+  unverified, in its audit and reactor events; no decision uses it. The SDK sends it as given and never
+  takes it from a request header by itself. A malformed one is `invalid_request`. AXIAM before 1.8.0
+  ignores it.
 - **No refresh token, ever** — `ExchangedToken` has no such property. Re-run the exchange.
 - **No adoption.** A MUST NOT, where `loginClientCredentials` adoption is a MAY.
 
@@ -2424,7 +2447,7 @@ Worked end to end in [`examples/par-login`](examples/par-login) (`./gradlew runP
 
 ## Management API (§27)
 
-The administrative surface: 206 operations across 29 namespaces — users, groups, roles,
+The administrative surface: 207 operations across 29 namespaces — users, groups, roles,
 permissions, resources, scopes, service accounts, certificates, CA certificates, PGP keys, webhooks,
 OAuth2 clients, federation, notification rules, e-mail config, settings, SCIM tokens, reactors,
 WebAuthn policy, audit, privacy, organizations, tenants, platform, (contract 1.54 – 1.57)

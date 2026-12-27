@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: contract 1.75 management surface, and the end user's address on a token exchange
+
+Vendors `CONTRACT.md` 1.75 with its `openapi.json` and `management-registry.json` (207 operations).
+
+- **`oauth2Clients.revokeRegistrationToken(tokenId)`** ends an initial access token that has not been used;
+  `RegistrationTokenResponse.revokedAt`. Needs AXIAM 1.8.0 or later.
+- **`TokenExchangeParams.clientIp`** sends the end user's address as `axiam_client_ip`, as given. Never taken
+  from a request header, never logged. AXIAM before 1.8.0 ignores it.
+- **`PrincipalScope.actingTenantName`**: the display name of the acting tenant, a label only.
+- The 1.7.1 constructors and `copy` functions of both types stay for compiled callers.
+- New model members: `managesAccounts` of a federation configuration; `allowedClientIds` and `singleUse` of its
+  `tokenExchange` block; `secretGraceSecs` and `previousSecretExpiresAt` of a webhook; `previousStatus` of an
+  account-lock report. The generated models are data classes with named parameters: a positional
+  constructor call of one of them can shift.
+- A federation configuration of a server up to AXIAM 1.7.1 reads `managesAccounts`, `allowedClientIds` and
+  `singleUse` as `false`, an empty list and `false`.
+
 ### Fixed: a manifest `apply` treats a `404` on an unassign as removed
 
 - AXIAM 1.8.0 answers `404` when a role is unassigned on a scope the subject does not hold it on.

@@ -228,11 +228,11 @@ class Contract174Test : ManagementTestBase() {
         assertEquals(AccountLockReportStatus.OPEN, page.items.single().status)
     }
 
-    // ---- §27.1: the registry is 206 operations -------------------------
+    // ---- §27.1: the registry is 207 operations -------------------------
 
     @Test
-    fun `the vendored registry declares 206 operations`() {
-        assertEquals(206, expectedSurface().size)
+    fun `the vendored registry declares 207 operations`() {
+        assertEquals(207, expectedSurface().size)
     }
 
     // ---- §5.2 rule 4: mfaConfirm and webauthnRegisterFinish -----------

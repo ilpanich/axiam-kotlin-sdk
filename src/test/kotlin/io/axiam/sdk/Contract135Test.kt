@@ -143,6 +143,36 @@ class Contract135Test {
     }
 
     @Test
+    @DisplayName("§5.2.2, contract 1.75: tenant_name is a label, and null when the server sends none")
+    fun tenantNameIsReported() {
+        val named = signIn("{\"tenant_id\":\"$ACTING_TENANT\",\"tenant_name\":\"Acme Production\"}")
+        assertEquals("Acme Production", named.scope?.actingTenantName)
+
+        for (rest in listOf("", ",\"tenant_name\":null")) {
+            val unnamed = signIn("{\"tenant_id\":\"$ACTING_TENANT\"$rest}")
+            assertEquals(UUID.fromString(ACTING_TENANT), unnamed.scope?.actingTenantId)
+            assertNull(unnamed.scope?.actingTenantName)
+        }
+    }
+
+    @Test
+    @DisplayName("The 1.7.1 constructors and copy of PrincipalScope stay for compiled callers")
+    fun principalScopeStaysCompatible() {
+        val id = UUID.fromString(ACTING_TENANT)
+        val uuid = UUID::class.java
+        val old = arrayOf(uuid, uuid, String::class.java, uuid, List::class.java)
+        assertEquals(PrincipalScope(), PrincipalScope::class.java.getConstructor().newInstance())
+        val made = PrincipalScope::class.java.getConstructor(*old).newInstance(id, null, null, null, null)
+        assertEquals(PrincipalScope(actingTenantId = id), made)
+
+        val copied = PrincipalScope::class.java.getMethod("copy", *old)
+            .invoke(made.copy(actingTenantName = "Acme"), id, id, null, null, null) as PrincipalScope
+        assertEquals("Acme", copied.actingTenantName)
+        assertEquals(id, copied.principalTenantId)
+        assertEquals(copied, compiledCopy(copied, old.size))
+    }
+
+    @Test
     @DisplayName("§5.2.3 rule 3: reachableTenantIds narrows an organization-level principal")
     fun reachableTenantIdsNarrowsAnOrganizationLevelPrincipal() {
         val result = signIn(

@@ -154,14 +154,43 @@ data class LoginResult(
  *                              `null` for the same reason — it would read as
  *                              "reaches nothing", the opposite of what an omitted
  *                              field means here.
+ * @property actingTenantName   the display name of [actingTenantId] (contract 1.75):
+ *                              a label to show. Never compare it, and never send it
+ *                              as a tenant. `null` when the server does not send it.
  */
 data class PrincipalScope(
-    val actingTenantId: UUID? = null,
-    val principalTenantId: UUID? = null,
-    val principalTenantSlug: String? = null,
-    val orgId: UUID? = null,
-    val reachableTenantIds: List<UUID>? = null,
-)
+    val actingTenantId: UUID?,
+    val principalTenantId: UUID?,
+    val principalTenantSlug: String?,
+    val orgId: UUID?,
+    val reachableTenantIds: List<UUID>?,
+    val actingTenantName: String?,
+) {
+    /** A scope without [actingTenantName]; every argument may be left out. */
+    constructor(
+        actingTenantId: UUID? = null,
+        principalTenantId: UUID? = null,
+        principalTenantSlug: String? = null,
+        orgId: UUID? = null,
+        reachableTenantIds: List<UUID>? = null,
+    ) : this(actingTenantId, principalTenantId, principalTenantSlug, orgId, reachableTenantIds, null)
+
+    /** The constructor without arguments of 1.7.1, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    constructor() : this(null, null, null, null, null, null)
+
+    /** The `copy` of 1.7.1, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        actingTenantId: UUID? = this.actingTenantId,
+        principalTenantId: UUID? = this.principalTenantId,
+        principalTenantSlug: String? = this.principalTenantSlug,
+        orgId: UUID? = this.orgId,
+        reachableTenantIds: List<UUID>? = this.reachableTenantIds,
+    ): PrincipalScope = PrincipalScope(
+        actingTenantId, principalTenantId, principalTenantSlug, orgId, reachableTenantIds, actingTenantName,
+    )
+}
 
 /**
  * A single authorization check (CONTRACT.md §1). Argument order is always
