@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-28
+
 ### Fixed: an empty tenant scope is refused, not dropped (CONTRACT §5.2.3 rule 1)
 
 - `roles.assignTo*` with `tenantScope = emptyList()` now throws `ValidationError` and sends nothing.
@@ -22,6 +24,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `OpaqueEnrollment.toManagementModel()` gives the type `CreateUserRequest.opaque` takes.
+
+- `axiamOidcLogin(tenantId = …)`: the tenant UUID of the code exchange (§12.8 rule 5).
+- One role on several scopes in a manifest (RS-1, §27.6.1): a subject's `roles` may name a role
+  once per resource, plus tenant-wide. New `ManagementPlan.Change.REMOVE` and
+  `ApplyReport.Status.REMOVED` (**source break** for an exhaustive `when`).
+  **Upgrade notes:** `apply` now removes assignments the manifest does not list, for each role it
+  names for a subject, so run `plan` first and read the `REMOVE` entries. Moving a role, or adding a
+  second scope, needs AXIAM 1.8.0 or later (an older server answers `409` and the
+  old assignment stays). Manifest refusals are now `ValidationError`, a subtype of the
+  `NetworkError` thrown before.
+- Post-quantum key exchange (PQ-1, §6.2 rule 7): REST and AMQP list `SecP256r1MLKEM768` and
+  `SecP384r1MLKEM1024` after `X25519MLKEM768` on a JDK whose JSSE has them (none of 17, 21 or 25.0.5),
+  and never offer a pure ML-KEM group. `preferStrongestKex` is not offered (see the README).
+
+- Convert an OPAQUE enrolment for user requests
+
+- Vendor contract 1.75 and its management surface
+
+- Expose managed on listMyProviderLinks
+
+- Link a provider without a password, and link offers at sign-in
+
+- Verify the v2 signature (H-131, CA-08)
+
+- One role on several scopes in a manifest (RS-1)
+
+- Offer SecP256r1MLKEM768 and SecP384r1MLKEM1024 where the JDK supports them (PQ-1)
 
 ### Fixed: what a sign-in sends, and what a late or an OPAQUE one answers (contract 1.75)
 
@@ -126,20 +155,93 @@ Additive; the released operations send the same requests.
 - A manifest with two resources of one name under one parent is refused when it is built, before
   any request. Merge them into one spec.
 
-### Added
+### Changed
 
-- `axiamOidcLogin(tenantId = …)`: the tenant UUID of the code exchange (§12.8 rule 5).
-- One role on several scopes in a manifest (RS-1, §27.6.1): a subject's `roles` may name a role
-  once per resource, plus tenant-wide. New `ManagementPlan.Change.REMOVE` and
-  `ApplyReport.Status.REMOVED` (**source break** for an exhaustive `when`).
-  **Upgrade notes:** `apply` now removes assignments the manifest does not list, for each role it
-  names for a subject, so run `plan` first and read the `REMOVE` entries. Moving a role, or adding a
-  second scope, needs AXIAM 1.8.0 or later (an older server answers `409` and the
-  old assignment stays). Manifest refusals are now `ValidationError`, a subtype of the
-  `NetworkError` thrown before.
-- Post-quantum key exchange (PQ-1, §6.2 rule 7): REST and AMQP list `SecP256r1MLKEM768` and
-  `SecP384r1MLKEM1024` after `X25519MLKEM768` on a JDK whose JSSE has them (none of 17, 21 or 25.0.5),
-  and never offer a pure ML-KEM group. `preferStrongestKex` is not offered (see the README).
+- Longer timeouts and generated passwords in the session tests
+
+- Vendor contract 1.75 with the passed empty tenant scope rule
+
+- State conformance to contract 1.75
+
+- Name server versions by release, and correct five notes
+
+- Require an outcome for the waiter of a cancelled refresh caller
+
+- Use resource UUIDs in access checks
+
+- Name the organization by its own slug and sign the device in
+
+### Fixed
+
+- Send a tenant configured as a UUID as tenant_id
+
+- Refuse an empty tenant scope instead of dropping it
+
+- A sign-in sends nothing of the session before it
+
+- Read the signature header as the shared vectors do
+
+- Report every logout the server did not confirm
+
+- Count only AXIAM's own 404 as removed; keep an empty v2
+
+- Treat a 404 on unassign as removed (S2-R6)
+
+- Let a public client revoke a token with its client id alone
+
+- Follow no redirect for a request other than GET or HEAD
+
+- Logout of a device token discards it and sends nothing
+
+- Fail a sign-in answered without an access cookie
+
+- Refresh and replay the account operations answered 401
+
+- Order sign-ins by start, bind polls and the session's state to their session
+
+- Refuse a code exchange answered without the ID token it asked for
+
+- Refuse a manifest naming one resource twice under one parent
+
+- Send a write or a single-use credential to the server at most once
+
+- Refresh and replay a management call answered 401
+
+- Stop retries and multi-request operations at a session change
+
+- Commit a sign-in in one step and end the session at the server
+
+- Refuse a manifest resource the server holds twice under one parent
+
+- Hold requests, logout and refresh to the session they belong to
+
+- Narrow settled refresh reuse and keep replay entries for the whole window
+
+- Require a non-empty string sub in ID and logout tokens
+
+- Hold every judged time claim to one numeric range
+
+- Send the tenant from the Ktor callback handler
+
+- A late refresh does not bring a session back
+
+- Refuse two manifest specs with one natural name
+
+- A malformed audience list does not fall back to the single value
+
+- Guards need an audience decision and refuse permission tokens by default (H-059)
+
+- Cover time claims near the limits of their types on every path (H-045)
+
+- Bound a SET's age so a captured one cannot be replayed (H-116)
+
+- Let the JWK decide the signature algorithm (CA-07)
+
+- Refuse empty HMAC keys, tokens without a subject and unreadable times (H-045, H-046)
+
+- Refuse a NUL in an OPAQUE password before the C call (H-054)
+
+- Take the webhook event type from the signed body (H-080)
 
 ### Security
 
