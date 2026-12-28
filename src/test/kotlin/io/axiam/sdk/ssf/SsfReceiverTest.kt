@@ -56,6 +56,8 @@ class SsfReceiverTest {
     private val issuer = "https://iam.example.test/t/22222222-2222-4222-8222-222222222222"
     private val audience = "https://rp.example.test"
 
+    private val now = System.currentTimeMillis() / 1000
+
     private lateinit var server: MockWebServer
     private val jwksHits = AtomicInteger()
     private var jwksKeys: List<OctetKeyPair> = emptyList()
@@ -125,7 +127,7 @@ class SsfReceiverTest {
     private fun claims(): JsonObject = buildJsonObject {
         put("iss", issuer)
         put("aud", audience)
-        put("iat", 1_791_500_000)
+        put("iat", now)
         put("jti", UUID.randomUUID().toString().replace("-", ""))
         put("txn", "t-1")
         put("sub_id", buildJsonObject {
@@ -134,7 +136,7 @@ class SsfReceiverTest {
             put("sub", UUID.randomUUID().toString())
         })
         put("events", buildJsonObject {
-            put(SsfEventTypes.SESSION_REVOKED, buildJsonObject { put("event_timestamp", 1_791_500_000) })
+            put(SsfEventTypes.SESSION_REVOKED, buildJsonObject { put("event_timestamp", now) })
         })
     }
 
@@ -192,6 +194,72 @@ class SsfReceiverTest {
         return e.failureReason
     }
 
+    // -- test 5 (contract 1.75): the SET's age -----------------------------------
+
+    private class TestClock(var instant: Instant) : Clock() {
+        override fun instant(): Instant = instant
+        override fun getZone() = ZoneOffset.UTC
+        override fun withZone(zone: java.time.ZoneId) = this
+    }
+
+    private val window = SsfReceiver.MIN_REPLAY_WINDOW
+
+    private fun clockedReceiver(clock: Clock, store: ReplayStore) = SsfReceiver(
+        client(),
+        SsfReceiverConfig(issuer, audience, SsfKeySource.JwksUri(server.url("/oauth2/jwks").toString()), replayStore = store),
+        clock,
+    )
+
+    @Test
+    fun `iat one second beyond either end of the window is refused and leaves no record`() = runBlocking {
+        val k = key()
+        jwksKeys = listOf(k)
+        val store = RecordingStore()
+        val receiver = clockedReceiver(TestClock(Instant.ofEpochSecond(now)), store)
+        fun dated(iat: JsonPrimitive) = signSet(k, claims().with("iat", iat))
+
+        for (iat in listOf(now - window.seconds - 1, now + 301)) {
+            assertEquals(SetFailureReason.INVALID_REQUEST, reason(receiver, dated(JsonPrimitive(iat))))
+        }
+        for (iat in listOf(1e300, -1e300)) {
+            assertEquals(SetFailureReason.INVALID_REQUEST, reason(receiver, dated(JsonPrimitive(iat))))
+        }
+        assertTrue(store.recorded.isEmpty())
+
+        for (iat in listOf(now - window.seconds, now + 300)) {
+            assertEquals(iat, receiver.verifySet(dated(JsonPrimitive(iat))).iat)
+        }
+    }
+
+    @Test
+    fun `an iat written as 1e400 is refused`() {
+        val k = key()
+        jwksKeys = listOf(k)
+        val receiver = clockedReceiver(TestClock(Instant.ofEpochSecond(now)), RecordingStore())
+        val input = b64(setHeader(k).toString()) + "." +
+            b64(claims().toString().replace("\"iat\":$now", "\"iat\":1e400"))
+        val signature = Ed25519Signer(k).sign(JWSHeader(JWSAlgorithm.EdDSA), input.toByteArray())
+
+        assertEquals(SetFailureReason.INVALID_REQUEST, reason(receiver, "$input.$signature"))
+    }
+
+    @Test
+    fun `a SET is remembered for longer than its iat keeps it acceptable`() = runBlocking {
+        val k = key()
+        jwksKeys = listOf(k)
+        val clock = TestClock(Instant.ofEpochSecond(now))
+        val receiver = clockedReceiver(clock, MemoryReplayStore(clock))
+        val set = signSet(k, claims().with("iat", JsonPrimitive(now + 300)))
+        receiver.verifySet(set)
+
+        for (later in listOf(1L, window.seconds, window.seconds + 300)) {
+            clock.instant = Instant.ofEpochSecond(now + later)
+            assertEquals(SetFailureReason.REPLAYED, reason(receiver, set), "after $later s")
+        }
+        clock.instant = Instant.ofEpochSecond(now + window.seconds + 301)
+        assertEquals(SetFailureReason.INVALID_REQUEST, reason(receiver, set))
+    }
+
     // -- 1 ---------------------------------------------------------------------------
 
     @Test
@@ -201,7 +269,7 @@ class SsfReceiverTest {
         val c = claims()
         val event = receiver().verifySet(signSet(k, c))
         assertEquals((c["jti"] as JsonPrimitive).content, event.jti)
-        assertEquals(1_791_500_000L, event.iat)
+        assertEquals(now, event.iat)
         assertEquals(issuer, event.iss)
         assertEquals(JsonPrimitive(audience), event.aud)
         assertEquals("t-1", event.txn)

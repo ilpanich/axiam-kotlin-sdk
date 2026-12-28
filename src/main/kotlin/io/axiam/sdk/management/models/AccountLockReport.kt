@@ -30,6 +30,7 @@ import kotlinx.serialization.Serializable
  * @property previousAddressRestored Whether the lock put the account back on `old_email`
  *     (O-7b, H2b). `false` when that address belonged to another account of the tenant: the
  *     account then kept `current_email`, which the lock marked unverified.
+ * @property previousStatus the server's previous_status field
  * @property reportedAt When the report was filed (the link was used).
  * @property resolutionNote The reviewer's note.
  * @property resolvedAt When a reviewer resolved it.
@@ -49,6 +50,7 @@ data class AccountLockReport(
     @SerialName("old_email") val oldEmail: String,
     @SerialName("outcome") val outcome: UnlockOutcome? = null,
     @SerialName("previous_address_restored") val previousAddressRestored: Boolean,
+    @SerialName("previous_status") val previousStatus: UserStatus? = null,
     @SerialName("reported_at") val reportedAt: @Serializable(with = InstantSerializer::class) Instant,
     @SerialName("resolution_note") val resolutionNote: String? = null,
     @SerialName("resolved_at") val resolvedAt: @Serializable(with = InstantSerializer::class) Instant? = null,

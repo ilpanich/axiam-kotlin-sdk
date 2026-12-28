@@ -47,7 +47,7 @@ class JwksCustomCaTest {
     @AfterEach
     fun tearDown() = server.shutdown()
 
-    private fun builder() = AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID)
+    private fun builder() = AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience()
         .oidcClientId(OidcTestKit.CLIENT_ID)
 
     @Test
@@ -92,7 +92,7 @@ class JwksCustomCaTest {
         other.dispatcher = server.dispatcher
         other.start()
         try {
-            AxiamClient.builder(other.url("/").toString(), TestSupport.TENANT_ID)
+            AxiamClient.builder(other.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience()
                 .customCa(ca.certificatePem().toByteArray())
                 .build().use { c ->
                     try {

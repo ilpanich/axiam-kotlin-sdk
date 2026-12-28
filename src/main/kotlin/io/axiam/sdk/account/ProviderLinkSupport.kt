@@ -4,15 +4,17 @@ import io.axiam.sdk.Sensitive
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.ConflictError
 import io.axiam.sdk.errors.ErrorMapper
+import io.axiam.sdk.errors.ErrorMapper.withRefusal
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.NotFoundError
+import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.SessionState
+import io.axiam.sdk.internal.SessionTag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -27,45 +29,52 @@ import java.io.IOException
 import java.util.UUID
 
 /**
- * The wire half of CONTRACT.md §38 rows 1 and 3 — linking a sign-in provider to the
- * signed-in account. [io.axiam.sdk.AxiamClient] holds one and exposes its five operations.
+ * The wire half of CONTRACT.md §38 rows 1 and 3, and its rules 14 to 19: linking a sign-in provider to the
+ * signed-in account. [io.axiam.sdk.AxiamClient] holds one and exposes its operations.
  *
  * Everything here rides the client's ONE OkHttp client, and so its one §4 cookie jar: the
  * browser-binding cookie `start` sets is presented on `complete` without anything in this
  * class touching it (§38.1 rule 10).
  *
- * **No retry and no refresh, on any status** (§38.1 rule 12). Three of the five carry the
- * caller's current password, whose wrong value counts toward the tenant's lockout, and the
- * two others are a state completion (single-use) and a read; none of them gains anything
- * from a second attempt, so every one is exactly one request.
+ * **No §16 retry** (§38.1 rule 12). Most carry a proof or a password,
+ * whose wrong value counts toward the tenant's lockout, and the others something single-use,
+ * a state or a link offer: each is exactly one request. The read is refreshed and replayed once on
+ * a `401` (§9 rule 1).
  */
 internal class ProviderLinkSupport(
     private val http: OkHttpClient,
     private val baseUrl: String,
     private val session: SessionState,
     private val actingTenant: UUID?,
+    /** The client's refresh-and-replay-once on a `401`, for the one operation that may be. */
+    private val replayedOn401: suspend (suspend (SessionTag) -> Response) -> Response = { attempt ->
+        attempt(SessionTag(session.sessionGeneration(), true))
+    },
 ) {
 
     suspend fun list(): MyProviderLinks {
         val op = "listMyProviderLinks"
         requireConsoleSession(op)
-        send(op, "GET", LINKS_PATH, null).use { response ->
+        replayedOn401 { send(op, "GET", LINKS_PATH, null, it) }.use { response ->
             if (response.code != 200) throw errorFor(op, response)
             val wire = readObject(op, response)
             return MyProviderLinks(
                 links = array(op, wire, "links").map { linked(op, it) },
                 providers = array(op, wire, "providers").map { linkable(op, it) },
+                stepUp = optional(wire, "step_up"),
+                firstPassword = optional(wire, "first_password"),
+                managed = (wire["managed"] as? JsonPrimitive)?.booleanOrNull == true,
             )
         }
     }
 
     suspend fun start(
+        op: String,
         federationConfigId: UUID,
         redirectUri: String,
-        currentPassword: Sensitive<String>,
+        proof: LinkProof,
         invitationToken: Sensitive<String>?,
     ): ProviderLinkStart {
-        val op = "startProviderLink"
         requireConsoleSession(op)
         // §38.1 rule 11: `redirect_uri` is passed verbatim; the server checks it against the
         // deployment's SPA origins, and the SDK does not second-guess that list.
@@ -73,59 +82,101 @@ internal class ProviderLinkSupport(
             buildMap {
                 put("federation_config_id", JsonPrimitive(federationConfigId.toString()))
                 put("redirect_uri", JsonPrimitive(redirectUri))
-                put("current_password", JsonPrimitive(currentPassword.expose()))
+                plusAssign(proof.member())
                 invitationToken?.let { put("invitation_token", JsonPrimitive(it.expose())) }
             },
         )
-        send(op, "POST", "$LINKS_PATH/start", body).use { response ->
-            if (response.code != 200) throw errorFor(op, response)
-            val wire = readObject(op, response)
-            return ProviderLinkStart(
-                authorizeUrl = string(op, wire, "authorize_url"),
-                state = string(op, wire, "state"),
-                expiresInSecs = (wire["expires_in_secs"] as? JsonPrimitive)?.longOrNull
-                    ?: throw malformed(op, "expires_in_secs"),
-            )
-        }
+        return started(op, post(op, "$LINKS_PATH/start", body))
+    }
+
+    suspend fun startStepUp(linkId: UUID, redirectUri: String): ProviderLinkStart {
+        val op = "startProviderLinkStepUp"
+        requireConsoleSession(op)
+        val body = strings("link_id" to linkId.toString(), "redirect_uri" to redirectUri)
+        return started(op, post(op, "$LINKS_PATH/step-up/start", body))
+    }
+
+    suspend fun completeStepUp(state: String, code: Sensitive<String>): ProviderLinkStepUp {
+        val op = "completeProviderLinkStepUp"
+        requireConsoleSession(op)
+        val wire = post(op, "$LINKS_PATH/step-up/complete", strings("state" to state, "code" to code.expose()))
+        return ProviderLinkStepUp(
+            stepUpToken = Sensitive.of(string(op, wire, "step_up_token")),
+            expiresInSecs = seconds(op, wire),
+        )
     }
 
     suspend fun complete(state: String, code: Sensitive<String>): ProviderLinkResult {
         val op = "completeProviderLink"
         requireConsoleSession(op)
-        val body = JsonObject(
-            mapOf("state" to JsonPrimitive(state), "code" to JsonPrimitive(code.expose())),
-        )
-        return result(op, send(op, "POST", "$LINKS_PATH/complete", body))
+        return result(op, post(op, "$LINKS_PATH/complete", strings("state" to state, "code" to code.expose())))
     }
 
-    suspend fun unlink(linkId: UUID, currentPassword: Sensitive<String>) {
-        val op = "unlinkProvider"
+    suspend fun unlink(op: String, linkId: UUID, proof: LinkProof) {
         requireConsoleSession(op)
-        val body = JsonObject(mapOf("current_password" to JsonPrimitive(currentPassword.expose())))
-        send(op, "DELETE", "$LINKS_PATH/$linkId", body).use { response ->
-            if (response.code != 204 && response.code != 200) throw errorFor(op, response)
-        }
+        sendForNothing(op, "DELETE", "$LINKS_PATH/$linkId", JsonObject(mapOf(proof.member())))
+    }
+
+    suspend fun startNative(provider: String): NativeProviderLinkStart {
+        val op = "startNativeProviderLink"
+        requireConsoleSession(op)
+        val wire = post(op, "$LINKS_PATH/native/start", strings("provider" to provider))
+        return NativeProviderLinkStart(
+            state = string(op, wire, "state"),
+            nonce = Sensitive.of(string(op, wire, "nonce")),
+            nonceSha256 = string(op, wire, "nonce_sha256"),
+            expiresInSecs = seconds(op, wire),
+        )
     }
 
     suspend fun native(
+        op: String,
         provider: String,
         idToken: Sensitive<String>,
         nonce: Sensitive<String>,
-        currentPassword: Sensitive<String>,
+        proof: LinkProof,
+        state: String?,
     ): ProviderLinkResult {
-        val op = "linkProviderIdToken"
         requireConsoleSession(op)
         // `provider` is sent exactly as given (§37.2 rule 2): the config UUID or its slug.
         // `nonce` is the RAW nonce; the server hashes it to compare with the token's claim.
         val body = JsonObject(
-            mapOf(
-                "provider" to JsonPrimitive(provider),
-                "id_token" to JsonPrimitive(idToken.expose()),
-                "nonce" to JsonPrimitive(nonce.expose()),
-                "current_password" to JsonPrimitive(currentPassword.expose()),
-            ),
+            buildMap {
+                put("provider", JsonPrimitive(provider))
+                put("id_token", JsonPrimitive(idToken.expose()))
+                put("nonce", JsonPrimitive(nonce.expose()))
+                plusAssign(proof.member())
+                state?.let { put("state", JsonPrimitive(it)) }
+            },
         )
-        return result(op, send(op, "POST", "$LINKS_PATH/native", body))
+        return result(op, post(op, "$LINKS_PATH/native", body))
+    }
+
+    /** Public, like [declineOffer]: the browser's binding cookie is what the server checks. */
+    suspend fun offer(offer: Sensitive<String>): ProviderLinkOffer {
+        val op = "getProviderLinkOffer"
+        val wire = post(op, OFFER_PATH, strings("offer" to offer.expose()))
+        return ProviderLinkOffer(
+            providerName = string(op, wire, "provider_name"),
+            providerKind = string(op, wire, "provider_kind"),
+            federationConfigId = uuid(op, wire, "federation_config_id"),
+            externalAccount = string(op, wire, "external_account"),
+            externalName = optional(wire, "external_name"),
+            email = string(op, wire, "email"),
+            orgSlug = string(op, wire, "org_slug"),
+            tenantSlug = optional(wire, "tenant_slug"),
+            expiresInSecs = seconds(op, wire),
+        )
+    }
+
+    suspend fun declineOffer(offer: Sensitive<String>) =
+        sendForNothing("declineProviderLinkOffer", "POST", "$OFFER_PATH/decline", strings("offer" to offer.expose()))
+
+    suspend fun acceptOffer(offer: Sensitive<String>, proof: LinkProof?): ProviderLinkResult {
+        val op = "acceptProviderLinkOffer"
+        requireConsoleSession(op)
+        val body = JsonObject(strings("offer" to offer.expose()) + listOfNotNull(proof?.member()))
+        return result(op, post(op, "$LINKS_PATH/offer/complete", body))
     }
 
     // ---- mechanics ------------------------------------------------------
@@ -149,12 +200,23 @@ internal class ProviderLinkSupport(
         }
     }
 
-    private suspend fun send(operation: String, method: String, path: String, body: JsonObject?): Response =
+    private suspend fun send(
+        operation: String,
+        method: String,
+        path: String,
+        body: JsonObject?,
+        sent: SessionTag? = null,
+    ): Response =
         withContext(Dispatchers.IO) {
             val builder = Request.Builder().url(baseUrl + path)
+            sent?.let { builder.tag(SessionTag::class.java, it) }
             actingTenant?.let { builder.header(io.axiam.sdk.AxiamClient.ACTING_TENANT_HEADER, it.toString()) }
             val payload = body?.toString()?.toRequestBody(JSON_MEDIA)
-            builder.method(method, payload)
+            // §34.2 P11: a write is sent once, a bodiless DELETE included (as an empty body).
+            builder.method(
+                method,
+                if (method == "GET") payload else OneShotBody(payload ?: ByteArray(0).toRequestBody(null)),
+            )
             try {
                 http.newCall(builder.build()).execute()
             } catch (e: IOException) {
@@ -162,44 +224,52 @@ internal class ProviderLinkSupport(
             }
         }
 
-    private fun result(operation: String, response: Response): ProviderLinkResult =
-        response.use {
+    /** Sends [body] once and reads the `200`'s object. */
+    private suspend fun post(operation: String, path: String, body: JsonObject): JsonObject =
+        send(operation, "POST", path, body).use {
             if (it.code != 200) throw errorFor(operation, it)
-            val wire = readObject(operation, it)
-            val link = wire["link"] ?: throw malformed(operation, "link")
-            ProviderLinkResult(
-                link = linked(operation, link),
-                alreadyLinked = (wire["already_linked"] as? JsonPrimitive)?.booleanOrNull
-                    ?: throw malformed(operation, "already_linked"),
-            )
+            readObject(operation, it)
         }
+
+    private suspend fun sendForNothing(operation: String, method: String, path: String, body: JsonObject) =
+        send(operation, method, path, body).use {
+            if (it.code != 204 && it.code != 200) throw errorFor(operation, it)
+        }
+
+    private fun strings(vararg members: Pair<String, String>) = JsonObject(members.toMap().mapValues { JsonPrimitive(it.value) })
+
+    private fun started(operation: String, wire: JsonObject) = ProviderLinkStart(
+        authorizeUrl = string(operation, wire, "authorize_url"),
+        state = string(operation, wire, "state"),
+        expiresInSecs = seconds(operation, wire),
+    )
+
+    private fun result(operation: String, wire: JsonObject) = ProviderLinkResult(
+        link = linked(operation, wire["link"] ?: throw malformed(operation, "link")),
+        alreadyLinked = bool(operation, wire, "already_linked"),
+    )
 
     /**
      * §38.2. `404` is the §27 not-found error and `409` the §27 conflict error (both
      * [io.axiam.sdk.errors.AuthzError] by subtype, as §2 maps them); every other status goes
      * through §2's own mapper: `400` and `429` are [NetworkError] (the latter carrying
      * `Retry-After`), `401` [AuthError], `403` `AuthzError`. The messages name the operation
-     * and the status only: nothing the request carried is echoed into them.
+     * and the status only: nothing the request carried is echoed into them. What the server said
+     * is in the members of the error.
      */
     private fun errorFor(operation: String, response: Response): Throwable = when (response.code) {
-        404 -> NotFoundError("$operation: not found")
-        409 -> ConflictError("$operation: conflict", reasonCode(response))
+        404 -> NotFoundError("$operation: not found").withRefusal(response)
+        409 -> ConflictError("$operation: conflict").withRefusal(response)
         else -> ErrorMapper.fromHttpStatus(response.code, "$operation failed", response)
-    }
-
-    private fun reasonCode(response: Response): String? = try {
-        val text = response.peekBody(MAX_ERROR_PEEK_BYTES).string()
-        ((Json.parseToJsonElement(text) as? JsonObject)?.get("reason_code") as? JsonPrimitive)?.contentOrNull
-    } catch (_: Exception) {
-        null
     }
 
     private fun readObject(operation: String, response: Response): JsonObject {
         val text = response.body?.string().orEmpty()
         return try {
             Json.parseToJsonElement(text) as JsonObject
-        } catch (e: Exception) {
-            throw NetworkError("$operation: could not parse the server's response", e)
+        } catch (_: Exception) {
+            // Without its cause: the parser quotes its input, which may be a token or a nonce.
+            throw NetworkError("$operation: could not parse the server's response")
         }
     }
 
@@ -211,8 +281,9 @@ internal class ProviderLinkSupport(
             providerName = string(operation, o, "provider_name"),
             providerKind = string(operation, o, "provider_kind"),
             externalAccount = string(operation, o, "external_account"),
-            externalEmail = (o["external_email"]?.takeUnless { it is JsonNull } as? JsonPrimitive)?.contentOrNull,
+            externalEmail = optional(o, "external_email"),
             createdAt = string(operation, o, "created_at"),
+            canStepUp = (o["can_step_up"] as? JsonPrimitive)?.booleanOrNull,
         )
     }
 
@@ -236,6 +307,11 @@ internal class ProviderLinkSupport(
         return if (p != null && p.isString) p.content else throw malformed(operation, key)
     }
 
+    private fun optional(o: JsonObject, key: String): String? = (o[key] as? JsonPrimitive)?.contentOrNull
+
+    private fun seconds(operation: String, o: JsonObject): Long =
+        (o["expires_in_secs"] as? JsonPrimitive)?.longOrNull ?: throw malformed(operation, "expires_in_secs")
+
     private fun bool(operation: String, o: JsonObject, key: String): Boolean =
         (o[key] as? JsonPrimitive)?.booleanOrNull ?: throw malformed(operation, key)
 
@@ -250,7 +326,7 @@ internal class ProviderLinkSupport(
 
     private companion object {
         const val LINKS_PATH = "/api/v1/users/me/federation-links"
-        const val MAX_ERROR_PEEK_BYTES = 8192L
+        const val OFFER_PATH = "/api/v1/auth/federation/link-offer"
         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 }

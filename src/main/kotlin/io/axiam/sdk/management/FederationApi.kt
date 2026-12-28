@@ -105,6 +105,9 @@ class FederationApi internal constructor(
      * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
      * that look idempotent.
      *
+     * Setting or clearing `apple_team_id` and `apple_key_id` needs `client_secret` in the same
+     * request, else `400` (§27.17 (h)).
+     *
      * @param id the id to address
      * @param body the request body
      * @return the server response

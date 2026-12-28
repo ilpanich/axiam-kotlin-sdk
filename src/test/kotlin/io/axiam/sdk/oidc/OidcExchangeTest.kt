@@ -9,7 +9,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -81,7 +81,7 @@ class OidcExchangeTest {
     fun `oidcExchange accepts a bare (unwrapped) codeVerifier via the convenience factory`(): Unit = runBlocking {
         val client = OidcTestKit.clientFor(server)
         val configuration = client.oidcDiscover()
-        dispatcher.onJson("/oauth2/token", 200, OidcTestKit.tokenResponseJson(accessToken = "acc-2"))
+        dispatcher.onJson("/oauth2/token", 200, OidcTestKit.tokenResponseJson(accessToken = "acc-2", idToken = idTokenFor("n")))
 
         val tokens = client.oidcExchange(
             OidcExchangeParams.of(
@@ -93,14 +93,14 @@ class OidcExchangeTest {
             ),
         )
         assertEquals("acc-2", tokens.accessToken.expose())
-        assertNull(tokens.idClaims)
+        assertNotNull(tokens.idClaims)
     }
 
     @Test
     fun `oidcExchange omits client_secret for a public client`(): Unit = runBlocking {
         val client = OidcTestKit.clientFor(server, clientSecret = null)
         val configuration = client.oidcDiscover()
-        dispatcher.onJson("/oauth2/token", 200, OidcTestKit.tokenResponseJson())
+        dispatcher.onJson("/oauth2/token", 200, OidcTestKit.tokenResponseJson(idToken = idTokenFor("n")))
 
         client.oidcExchange(
             OidcExchangeParams.of("code", "verifier", "https://app.example.com/cb", "n", tenantId = "22222222-2222-2222-2222-222222222222"),
@@ -117,7 +117,7 @@ class OidcExchangeTest {
     fun `oidcExchange defaults tenant_id from the client's configured UUID tenant`(): Unit = runBlocking {
         val client = OidcTestKit.clientFor(server, tenantId = "33333333-3333-3333-3333-333333333333")
         client.oidcDiscover()
-        dispatcher.onJson("/oauth2/token", 200, OidcTestKit.tokenResponseJson())
+        dispatcher.onJson("/oauth2/token", 200, OidcTestKit.tokenResponseJson(idToken = idTokenFor("n")))
 
         client.oidcExchange(OidcExchangeParams.of("code", "verifier", "https://app.example.com/cb", "n"))
 
@@ -217,4 +217,11 @@ class OidcExchangeTest {
             }
         }
     }
+
+    /** The code exchange expects a nonce, so its answer must carry an ID token. */
+    private fun idTokenFor(nonce: String) = OidcTestKit.signIdToken(
+        signingKey,
+        issuer = server.url("/").toString().trimEnd('/'),
+        nonce = nonce,
+    )
 }

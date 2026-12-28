@@ -1,5 +1,6 @@
 package io.axiam.sdk
 
+import io.axiam.sdk.oidc.RptPermission
 import java.util.UUID
 
 /**
@@ -31,6 +32,12 @@ import java.util.UUID
  *                    when it was absent or malformed. `false` means "the token
  *                    says nothing about roles (ask for the `roles` scope)",
  *                    `true` with an empty [roles] means "the user holds none"
+ * @property permissions `null` for an ordinary token. For a permission token
+ *                    (RPT), admitted only with `acceptPermissionTokens`, the
+ *                    resources and actions its unexpired entries allow, possibly
+ *                    none. Such an identity has no roles to speak of: the §11
+ *                    helpers refuse it role and scope checks and hold
+ *                    `requireAccess` within this list
  */
 data class AxiamUser @JvmOverloads constructor(
     val userId: String,
@@ -38,6 +45,7 @@ data class AxiamUser @JvmOverloads constructor(
     val roles: List<String>,
     val scopes: List<String> = emptyList(),
     val rolesClaimPresent: Boolean = roles.isNotEmpty(),
+    val permissions: List<RptPermission>? = null,
 )
 
 /**
@@ -146,14 +154,43 @@ data class LoginResult(
  *                              `null` for the same reason — it would read as
  *                              "reaches nothing", the opposite of what an omitted
  *                              field means here.
+ * @property actingTenantName   the display name of [actingTenantId] (contract 1.75):
+ *                              a label to show. Never compare it, and never send it
+ *                              as a tenant. `null` when the server does not send it.
  */
 data class PrincipalScope(
-    val actingTenantId: UUID? = null,
-    val principalTenantId: UUID? = null,
-    val principalTenantSlug: String? = null,
-    val orgId: UUID? = null,
-    val reachableTenantIds: List<UUID>? = null,
-)
+    val actingTenantId: UUID?,
+    val principalTenantId: UUID?,
+    val principalTenantSlug: String?,
+    val orgId: UUID?,
+    val reachableTenantIds: List<UUID>?,
+    val actingTenantName: String?,
+) {
+    /** A scope without [actingTenantName]; every argument may be left out. */
+    constructor(
+        actingTenantId: UUID? = null,
+        principalTenantId: UUID? = null,
+        principalTenantSlug: String? = null,
+        orgId: UUID? = null,
+        reachableTenantIds: List<UUID>? = null,
+    ) : this(actingTenantId, principalTenantId, principalTenantSlug, orgId, reachableTenantIds, null)
+
+    /** The constructor without arguments of 1.7.1, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    constructor() : this(null, null, null, null, null, null)
+
+    /** The `copy` of 1.7.1, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        actingTenantId: UUID? = this.actingTenantId,
+        principalTenantId: UUID? = this.principalTenantId,
+        principalTenantSlug: String? = this.principalTenantSlug,
+        orgId: UUID? = this.orgId,
+        reachableTenantIds: List<UUID>? = this.reachableTenantIds,
+    ): PrincipalScope = PrincipalScope(
+        actingTenantId, principalTenantId, principalTenantSlug, orgId, reachableTenantIds, actingTenantName,
+    )
+}
 
 /**
  * A single authorization check (CONTRACT.md §1). Argument order is always

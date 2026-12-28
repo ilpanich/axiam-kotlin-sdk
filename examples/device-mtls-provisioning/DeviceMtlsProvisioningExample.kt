@@ -40,7 +40,7 @@ import kotlin.system.exitProcess
  * AXIAM_BASE_URL=https://axiam.example.com AXIAM_TENANT=acme \
  * AXIAM_ADMIN=admin@example.com AXIAM_ADMIN_PASSWORD=... \
  *   ./gradlew runDeviceMtlsProvisioningExample --args="provision sensor-42"
- *   ./gradlew runDeviceMtlsProvisioningExample --args="run     sensor-42"
+ *   AXIAM_RESOURCE_ID=<uuid> ./gradlew runDeviceMtlsProvisioningExample --args="run sensor-42"
  *   ./gradlew runDeviceMtlsProvisioningExample --args="revoke  sensor-42"
  * ```
  */
@@ -174,7 +174,14 @@ object DeviceMtlsProvisioningExample {
         AxiamClient.builder(baseUrl, tenant)
             .clientCertificate(Files.readAllBytes(cert), Files.readAllBytes(key))
             .build()
-            .use { println("$device may publish telemetry: ${it.can("telemetry:publish", "device/$device")}") }
+            .use {
+                // The certificate alone is not a session: this trades it for an access token.
+                it.authenticateDevice()
+                // A check names a resource by its UUID, never by a name or a path: the `id` that
+                // management().resources() returns when the resource is created or listed.
+                val resourceId = env("AXIAM_RESOURCE_ID", "00000000-0000-0000-0000-000000000000")
+                println("$device may publish telemetry: ${it.can("telemetry:publish", resourceId)}")
+            }
     }
 
     /**
@@ -208,7 +215,7 @@ object DeviceMtlsProvisioningExample {
     }
 
     private fun client(): AxiamClient =
-        AxiamClient.builder(baseUrl, tenant).orgSlug(tenant).build()
+        AxiamClient.builder(baseUrl, tenant).orgSlug(env("AXIAM_ORG_SLUG", tenant)).build()
 
     /**
      * Writes [content] readable only by this user.

@@ -112,7 +112,7 @@ class KtorUmaChallengeTest {
         return jwt.serialize()
     }
 
-    private fun client() = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).build()
+    private fun client() = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience().build()
 
     private fun challenger(axiam: AxiamClient) =
         UmaChallenger("invoices", "https://id.example", Sensitive.of(pat), axiam)

@@ -3,6 +3,7 @@ package io.axiam.sdk.internal
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -10,16 +11,20 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.net.CookieManager
 import java.net.URI
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -143,11 +148,275 @@ class SessionState(
     private fun endpointKey(url: HttpUrl): String =
         "${url.scheme}://${url.host.lowercase()}:${url.port}${url.encodedPath.trimEnd('/')}"
 
+    // CONTRACT.md §9 rule 8: every write of the jar, the generation and the CSRF token that a
+    // response or a sign-in makes happens under this lock.
+    private val commitLock = Any()
+    private var generation = 0L
+
+    // How many times logout or close ran: a sign-in started before one adopts nothing.
+    private var endings = 0L
+    private var signInStarted = false
+    // §9 rule 8: sign-ins are ordered by when they were started, not by when they finish.
+    private var signInsStarted = 0L
+    private var lastAdopted = 0L
+    // §5.2.2 rule 2: the tenant of the signed-in principal's record, held for this session only.
+    val principalTenant = AtomicReference<java.util.UUID?>(null)
+
+    // The refresh on the wire, for a logout that must not spend the same token again.
+    private var inFlight: RefreshAttempt? = null
+
+    @Volatile private var credentialsChanged: () -> Unit = {}
+
+    // §9 rule 9: the last access token seen in the jar, for a refresh after the cookie expired.
+    @Volatile private var lastAccess: Pair<Long, String>? = null
+
+    // Set by logout and close, until a credential arrives.
+    @Volatile private var signedOut = false
+
+    /** Whether this client authenticates its connections with a client certificate. */
+    @Volatile internal var presentsClientCertificate = false
+
+    /** One refresh call: the session it was started for, and its answer. */
+    private class RefreshAttempt(val generation: Long) {
+        val answer = CompletableDeferred<Departure.Answer>()
+    }
+
+    /** How many times this session has been replaced or ended; an older refresh is discarded. */
+    fun sessionGeneration(): Long = synchronized(commitLock) { generation }
+
+    /** Marks the session as replaced or ended: a login, a logout or a close. */
+    fun beginNewSession() {
+        synchronized(commitLock) { generation++ }
+    }
+
+    /** Run whenever new credentials are stored. */
+    internal fun onCredentialsChanged(action: () -> Unit) {
+        credentialsChanged = action
+    }
+
+    /** Throws once the session [askedUnder] names has been replaced or ended. */
+    internal fun requireSameSession(askedUnder: Long) {
+        if (askedUnder != sessionGeneration()) {
+            throw AuthError("the session changed (login, logout or close); nothing is sent or kept for an earlier one")
+        }
+    }
+
+    /** Throws once a logout or close, or the adoption of a later sign-in, has overtaken [signIn]. */
+    internal fun requireNotOvertaken(signIn: SignIn) {
+        synchronized(commitLock) {
+            requireNotEnded(signIn)
+            if (signIn.order < lastAdopted) {
+                throw AuthError(
+                    "a sign-in started after this one has already signed in; nothing was signed in by this one",
+                )
+            }
+        }
+    }
+
+    private fun requireNotEnded(signIn: SignIn) {
+        synchronized(commitLock) {
+            if (signIn.endings != endings) {
+                throw AuthError("logout or close happened while signing in; nothing was signed in")
+            }
+        }
+    }
+
+    internal fun beginSignIn(): SignIn = synchronized(commitLock) {
+        signInStarted = true
+        SignIn(endings, ++signInsStarted)
+    }
+
+    /**
+     * Replaces the session with what [signIn] received, in one step: cookies, CSRF token, device
+     * token, generation, and whatever [record] keeps. Throws, adopting nothing, if logout or close
+     * ran since the sign-in began, or a sign-in started after it has been adopted.
+     */
+    internal fun adopt(signIn: SignIn, adoptedDeviceToken: String? = null, record: () -> Unit = {}) {
+        synchronized(commitLock) {
+            requireNotOvertaken(signIn)
+            // rule l: an answer that carries no session replaces none
+            if (adoptedDeviceToken == null && !signIn.hasLiveAccessCookie()) {
+                throw AuthError("the sign-in was answered without an access token; nothing was signed in")
+            }
+            lastAdopted = signIn.order
+            principalTenant.set(null)
+            generation++
+            val store = cookieManager.cookieStore
+            store.cookies.toList()
+                .filter { it.name in SESSION_COOKIES || it.name.startsWith("axiam_op") }
+                .forEach { store.remove(null, it) }
+            signIn.url?.let { okhttp3.JavaNetCookieJar(cookieManager).saveFromResponse(it, signIn.cookies) }
+            csrf.set(signIn.csrfToken)
+            deviceToken.set(adoptedDeviceToken)
+            signedOut = false
+            // Kept for a refresh after the cookie expired, even if nothing reads it before then.
+            lastAccess = signIn.accessToken?.takeIf { adoptedDeviceToken == null }?.let { generation to it }
+            credentialsChanged()
+            record()
+        }
+    }
+
+    /** Runs [action] only while the session [askedUnder] names is still the current one. */
+    internal fun ifCurrent(askedUnder: Long, action: () -> Unit) {
+        synchronized(commitLock) { if (askedUnder == generation) action() }
+    }
+
+    /** Whether the access token has changed since [sent] went out with the one it carries. */
+    fun rotatedSince(sent: okhttp3.Request): Boolean {
+        val bearer = sent.header("Authorization") ?: return false
+        val current = cachedAccessToken() ?: return false
+        return bearer.startsWith("Bearer ") && bearer != "Bearer $current"
+    }
+
+    /** Takes the current session's credentials with it and signs the client out. */
+    internal fun depart(): Departure? = synchronized(commitLock) {
+        // §6.1 rule 11: a device-certificate token names no session at the server, so there is
+        // nothing to send: the token is discarded here and that is the whole logout.
+        if (deviceToken() != null) {
+            signOut()
+            return@synchronized null
+        }
+        val current = cachedAccessToken()
+        val access = refreshableAccessToken()
+        val claims = access?.let { decodeUnverifiedClaims(it) }
+        val usable = current != null &&
+            (claims == null || claims.exp <= 0 || claims.exp * 1000L > System.currentTimeMillis())
+        val jar = okhttp3.JavaNetCookieJar(cookieManager)
+        val departure = Departure(
+            access = access,
+            usable = usable,
+            csrfToken = csrf.get(),
+            logoutCookies = jar.loadForRequest((baseUrl + LOGOUT_PATH).toHttpUrl()),
+            refreshCookies = jar.loadForRequest((baseUrl + REFRESH_PATH).toHttpUrl()),
+            tenantId = claims?.tenantId,
+            orgId = claims?.let { resolveOrgId(it) }?.toString(),
+            inFlight = inFlight?.answer,
+        )
+        inFlight = null
+        signOut()
+        departure
+    }
+
+    /** [request] without the access, refresh and CSRF cookies the jar attached; any other stays. */
+    private fun withoutSessionCookies(request: okhttp3.Request): okhttp3.Request {
+        val kept = request.header("Cookie")?.split("; ")
+            ?.filterNot { it.substringBefore('=') in SESSION_COOKIES } ?: return request
+        val builder = request.newBuilder()
+        return if (kept.isEmpty()) {
+            builder.removeHeader("Cookie").build()
+        } else {
+            builder.header("Cookie", kept.joinToString("; ")).build()
+        }
+    }
+
+    /**
+     * The network interceptor behind CONTRACT.md §9 rule 8, and the only writer of the jar (the
+     * client's cookie handler is read-only). It runs below OkHttp's cookie handling: a request that
+     * belongs to a replaced session is not sent, and a response's cookies and CSRF token are
+     * stored only while the session that asked is still the current one. A sign-in's are held for
+     * [adopt].
+     */
+    fun guardSessionCookies(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val request = chain.request()
+        if (request.tag(Detached::class.java) != null) return chain.proceed(request)
+        val attempt = request.tag(RefreshAttempt::class.java)
+        val signIn = request.tag(SignIn::class.java)
+        val sent = request.tag(SessionTag::class.java)
+        if (signIn != null) {
+            requireNotEnded(signIn)
+        } else if (attempt == null && sent != null && sent.required) {
+            requireSameSession(sent.generation)
+        }
+        val askedUnder = attempt?.generation ?: sent?.generation ?: sessionGeneration()
+        if (attempt != null) {
+            synchronized(commitLock) {
+                requireSameSession(attempt.generation)
+                inFlight = attempt // sent: a logout from here on waits for it
+            }
+        }
+
+        val response = try {
+            chain.proceed(if (signIn != null) withoutSessionCookies(request) else request)
+        } catch (e: Exception) {
+            if (attempt != null) {
+                settled(attempt)
+                attempt.answer.completeExceptionally(e)
+            }
+            throw e
+        }
+
+        if (signIn != null) {
+            signIn.hold(response)
+            return response
+        }
+        val url = response.request.url
+        val cookies = okhttp3.Cookie.parseAll(url, response.headers)
+        val token = response.header("X-CSRF-Token")
+        synchronized(commitLock) {
+            if (attempt != null) {
+                settled(attempt)
+                attempt.answer.complete(Departure.Answer(response.code, cookies, token))
+            }
+            if (askedUnder != generation) return response
+            if (cookies.isNotEmpty()) okhttp3.JavaNetCookieJar(cookieManager).saveFromResponse(url, cookies)
+            if (token != null && isBaseHost(url.host)) csrf.set(token)
+            val setsSession = cookies.any { it.name == ACCESS_COOKIE || it.name == REFRESH_COOKIE }
+            // Cookies re-issued outside a refresh: a refresh in flight is stale.
+            if (attempt == null && setsSession) generation++
+            if (setsSession || (attempt != null && response.isSuccessful)) {
+                cookies.firstOrNull { it.name == ACCESS_COOKIE && it.value.isNotEmpty() }
+                    ?.let { lastAccess = generation to it.value }
+                credentialsChanged()
+            }
+        }
+        return response
+    }
+
+    private fun settled(attempt: RefreshAttempt) {
+        synchronized(commitLock) { if (inFlight === attempt) inFlight = null }
+    }
+
     fun csrfToken(): String? = csrf.get()
     fun setCsrfToken(token: String) = csrf.set(token)
 
     /** Live `axiam_access` cookie value, or `null`. Never blocks. */
-    fun cachedAccessToken(): String? = cookieValue(ACCESS_COOKIE)
+    fun cachedAccessToken(): String? {
+        val seenUnder = sessionGeneration()
+        val cookie = cookieValue(ACCESS_COOKIE) ?: return null
+        signedOut = false
+        lastAccess = seenUnder to cookie
+        return cookie
+    }
+
+    /**
+     * The access token a refresh starts from: the current one, or, when its cookie has expired out
+     * of the jar (its `Max-Age` is the token's lifetime), the last one seen in this session.
+     * `null` when this session never held one, or was replaced, logged out or closed.
+     */
+    fun refreshableAccessToken(): String? =
+        cachedAccessToken() ?: lastAccess?.takeIf { it.first == sessionGeneration() }?.second
+
+    /**
+     * Forgets every credential of this session (CONTRACT.md §9 rule 9): the cookies at every path,
+     * the CSRF token and an adopted device token. Called by logout, whatever the server answered,
+     * and by close.
+     */
+    fun signOut() {
+        synchronized(commitLock) {
+            endings++
+            // A client that never held or asked for a session has nothing to be signed out of.
+            if (signInStarted || lastAccess != null || cookieManager.cookieStore.cookies.isNotEmpty()) {
+                signedOut = true
+            }
+            clear()
+            cookieManager.cookieStore.removeAll()
+            lastAccess = null
+        }
+    }
+
+    /** Whether a logout or close left this session with no credential of its own to send. */
+    fun isSignedOut(): Boolean =
+        !presentsClientCertificate && deviceToken() == null && cachedAccessToken() == null && signedOut
 
     /**
      * Unverified `exp`-claim near-expiry hint (no network round trip). `false`
@@ -162,8 +431,10 @@ class SessionState(
 
     /** Resets locally-derived state after logout (the cookie jar is cleared by the server's Set-Cookie). */
     fun clear() {
+        beginNewSession()
         csrf.set(null)
         deviceToken.set(null)
+        principalTenant.set(null)
     }
 
     /**
@@ -193,8 +464,14 @@ class SessionState(
      * special-cased by the header interceptor so this can never recursively
      * trigger a nested refresh.
      */
-    suspend fun doHttpRefresh(actingTenant: UUID? = null): TokenPair = withContext(Dispatchers.IO) {
-        val observed = cachedAccessToken()
+    suspend fun doHttpRefresh(actingTenant: UUID? = null): TokenPair =
+        doHttpRefresh(actingTenant, sessionGeneration())
+
+    /** As [doHttpRefresh], for a caller whose need arose under [askedUnder]. */
+    internal suspend fun doHttpRefresh(actingTenant: UUID?, askedUnder: Long): TokenPair = withContext(Dispatchers.IO) {
+        val attempt = RefreshAttempt(askedUnder)
+        requireSameSession(askedUnder)
+        val observed = refreshableAccessToken()
             ?: throw AuthError("no access token to refresh — call login() first")
         val observedClaims = decodeUnverifiedClaims(observed)
         if (observedClaims?.tenantId == null) {
@@ -212,7 +489,9 @@ class SessionState(
         }
         val requestBuilder = Request.Builder()
             .url(baseUrl + REFRESH_PATH)
-            .post(JSON.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA))
+            .tag(RefreshAttempt::class.java, attempt)
+            // One-shot: the transport never re-sends a single-use refresh token on a fresh connection.
+            .post(OneShotBody(JSON.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)))
         // CONTRACT.md §5.2 rule 1 (contract 1.51): the acting tenant of whichever
         // handle triggered this refresh — single-flight-shared, but the value is
         // the CALLER's, passed in rather than read off shared state.
@@ -225,12 +504,15 @@ class SessionState(
             ?: throw IllegalStateException("SessionState.attachHttpClient() was never called")
 
         val response = try {
-            client.newCall(request).execute()
-        } catch (e: Exception) {
+            client.newCall(request).withTotalDeadline(client).execute()
+        } catch (e: IOException) {
+            // An earlier session's failure is not this one's: its waiters get the AuthError.
+            requireSameSession(askedUnder)
             throw NetworkError("refresh request failed: ${e.message}", e)
         }
         response.use {
             if (!it.isSuccessful) {
+                requireSameSession(askedUnder)
                 // §9.3: no retry — propagated as-is to every waiter.
                 throw ErrorMapper.fromHttpStatus(it.code, "token refresh failed", it)
             }
@@ -243,6 +525,8 @@ class SessionState(
             } else {
                 System.currentTimeMillis()
             }
+            // Read after the cookies: a newer session's token is never handed out as this one's.
+            requireSameSession(askedUnder)
             TokenPair(newAccess, newRefresh, expiresAt)
         }
     }
@@ -259,7 +543,7 @@ class SessionState(
      */
     fun resolvedOrgId(): UUID? {
         configuredOrgId?.let { return it }
-        val claims = cachedAccessToken()?.let { decodeUnverifiedClaims(it) } ?: return null
+        val claims = refreshableAccessToken()?.let { decodeUnverifiedClaims(it) } ?: return null
         return resolveOrgId(claims)
     }
 
@@ -272,7 +556,7 @@ class SessionState(
      * wire call the caller did not ask for.
      */
     fun resolvedTenantId(): UUID? {
-        val raw = cachedAccessToken()?.let { decodeUnverifiedClaims(it) }?.tenantId ?: return null
+        val raw = refreshableAccessToken()?.let { decodeUnverifiedClaims(it) }?.tenantId ?: return null
         return try {
             UUID.fromString(raw)
         } catch (_: IllegalArgumentException) {
@@ -314,8 +598,10 @@ class SessionState(
     )
 
     companion object {
-        private const val ACCESS_COOKIE = "axiam_access"
-        private const val REFRESH_COOKIE = "axiam_refresh"
+        internal const val ACCESS_COOKIE = "axiam_access"
+        internal const val REFRESH_COOKIE = "axiam_refresh"
+        private val SESSION_COOKIES = setOf(ACCESS_COOKIE, REFRESH_COOKIE, "axiam_csrf")
+        internal const val LOGOUT_PATH = "/api/v1/auth/logout"
 
         /** The refresh path; special-cased so a refresh cannot nest. */
         const val REFRESH_PATH = "/api/v1/auth/refresh"
@@ -377,3 +663,18 @@ class SessionState(
         }
     }
 }
+
+/**
+ * The whole-call deadline of a client: its call timeout, or else its three phase timeouts
+ * together; `0` for none. A phase timeout alone does not end a body that trickles.
+ */
+internal fun totalTimeoutMillis(client: OkHttpClient): Long =
+    if (client.callTimeoutMillis > 0) {
+        client.callTimeoutMillis.toLong()
+    } else {
+        client.connectTimeoutMillis.toLong() + client.readTimeoutMillis + client.writeTimeoutMillis
+    }
+
+/** Bounds this call, body included, by [totalTimeoutMillis]. */
+internal fun Call.withTotalDeadline(client: OkHttpClient): Call =
+    also { it.timeout().timeout(totalTimeoutMillis(client), TimeUnit.MILLISECONDS) }

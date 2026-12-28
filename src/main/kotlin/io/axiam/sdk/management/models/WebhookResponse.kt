@@ -17,6 +17,8 @@ import kotlinx.serialization.Serializable
  * @property enabled the server's enabled field
  * @property events the server's events field
  * @property id the server's id field
+ * @property previousSecretExpiresAt Until when the secret that was replaced last keeps signing
+ *     deliveries beside the current one; `null` when none does.
  * @property retryPolicy the server's retry_policy field
  * @property tenantId the server's tenant_id field
  * @property updatedAt the server's updated_at field
@@ -28,6 +30,7 @@ data class WebhookResponse(
     @SerialName("enabled") val enabled: Boolean,
     @SerialName("events") val events: List<String>,
     @SerialName("id") val id: @Serializable(with = UuidSerializer::class) UUID,
+    @SerialName("previous_secret_expires_at") val previousSecretExpiresAt: @Serializable(with = InstantSerializer::class) Instant? = null,
     @SerialName("retry_policy") val retryPolicy: RetryPolicy,
     @SerialName("tenant_id") val tenantId: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("updated_at") val updatedAt: @Serializable(with = InstantSerializer::class) Instant,

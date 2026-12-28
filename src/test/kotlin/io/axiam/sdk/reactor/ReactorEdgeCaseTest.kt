@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import io.axiam.sdk.errors.ValidationError
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -93,7 +94,7 @@ class ReactorEdgeCaseTest {
 
     @Test
     fun `an unusable signing key fails loudly rather than signing with something else`() {
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(ValidationError::class.java) {
             ReactorProtocol.signedReply(
                 ByteArray(0), correlation, tenant, ReactorEvents.LOGIN_POST_AUTH,
                 ReactorDecision.allow(), nonce, issuedAt,

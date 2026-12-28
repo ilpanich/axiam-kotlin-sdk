@@ -1,5 +1,7 @@
 package io.axiam.sdk.errors
 
+import io.axiam.sdk.Sensitive
+
 /**
  * Root of the AXIAM SDK error taxonomy (CONTRACT.md §2).
  *
@@ -49,7 +51,16 @@ sealed class AxiamException(message: String, cause: Throwable? = null) :
  *   port addendum item 17 — the reason code rides on this EXISTING type via
  *   an additive field, rather than a second error class).
  */
-open class AuthError(message: String, val reason: String? = null) : AxiamException(message)
+open class AuthError(message: String, val reason: String? = null) : AxiamException(message) {
+
+    internal var refusal: Refusal = Refusal()
+
+    /**
+     * The `reason_code` of a `401`'s body, verbatim, or `null` when absent. `link_offer_invalid`:
+     * the link offer cannot be used any more (CONTRACT.md §38.1 rule 17).
+     */
+    val reasonCode: String? get() = refusal.reasonCode
+}
 
 /**
  * Authorization failure: the caller is authenticated but lacks permission for
@@ -70,7 +81,29 @@ open class AuthzError(
     message: String,
     val action: String? = null,
     val resourceId: String? = null,
-) : AxiamException(message)
+) : AxiamException(message) {
+
+    internal var refusal: Refusal = Refusal()
+
+    /**
+     * The body's `error` code, verbatim, or `null` when the body is not a JSON object carrying
+     * one. AXIAM's own `404` says `not_found`; another server or a proxy in front does not.
+     */
+    val error: String? get() = refusal.error
+
+    /** The body's `reason_code`, verbatim, or `null` when absent. The set is open. */
+    val reasonCode: String? get() = refusal.reasonCode
+
+    /** The body's `message`, for a person to read, or `null` when absent. */
+    val serverMessage: String? get() = refusal.message
+
+    /**
+     * On the `409` of a first provider sign-in whose address belongs to an account: the offer to
+     * link the two, for [io.axiam.sdk.AxiamClient.getProviderLinkOffer] and
+     * [io.axiam.sdk.AxiamClient.acceptProviderLinkOffer]. `null` when the server made none.
+     */
+    val linkOffer: Sensitive<String>? get() = refusal.linkOffer
+}
 
 /**
  * Transport-level failure: connection refused, timeout, TLS error, DNS failure,

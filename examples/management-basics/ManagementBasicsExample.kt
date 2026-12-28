@@ -33,7 +33,7 @@ object ManagementBasicsExample {
         val admin = env("AXIAM_ADMIN", "admin@example.com")
         val password = env("AXIAM_ADMIN_PASSWORD", "changeme")
 
-        AxiamClient.builder(baseUrl, tenant).orgSlug(tenant).build().use { client ->
+        AxiamClient.builder(baseUrl, tenant).orgSlug(env("AXIAM_ORG_SLUG", tenant)).build().use { client ->
             client.login(admin, password)
 
             // §27.2: a handle is a view, not a connection. Acquiring one is free

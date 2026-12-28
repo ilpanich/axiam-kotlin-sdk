@@ -105,6 +105,9 @@ CALL_SITE_NOTES: dict[str, str] = {
         "never coexist (`409`); without the deployment's directory key a write "
         "carrying a secret is `503`. `DirectoryConfig.toInput()` turns a read into "
         "the body (without the secret)."
+        " Map `external_id` only to a directory attribute that users cannot write "
+        "themselves: it decides which account an entry is (§30.3 rule 11). The "
+        "server answers `400` for the commonly writable ones."
     ),
     "directory.update": (
         "**Moving the connection requires the secret again** (§30.3 rule 2): an "
@@ -115,6 +118,9 @@ CALL_SITE_NOTES: dict[str, str] = {
         "JsonNullable.Null` / `groupFilter = JsonNullable.Null` send `null` and clear "
         "the value. An enabled directory and an effective `opaque_mode = required` "
         "never coexist (`409`)."
+        " Map `external_id` only to a directory attribute that users cannot write "
+        "themselves: it decides which account an entry is (§30.3 rule 11). The "
+        "server answers `400` for the commonly writable ones."
     ),
     "directory.delete": (
         "**Deleting stops the directory, and only that** (§30.3 rule 5): directory "
@@ -229,12 +235,33 @@ CALL_SITE_NOTES: dict[str, str] = {
         "is on the target's `state` (§31.3 rule 7). `409` while a run holds the "
         "claim, within five minutes of the last one, or for a disabled target."
     ),
+    "users.update": (
+        "`409` for `status` `Active` or `PendingVerification` on an account with an open "
+        "account-lock report (resolve it with `resolveLockReport`), and for any status write "
+        "on a `Deleted` or `Anonymized` account."
+    ),
+    "users.unlock": (
+        "Do not take `Active` for granted after it: a directory account can come back "
+        "`Inactive` (§27.17 (r))."
+    ),
+    "oauth2_clients.revoke_registration_token": (
+        "`404`: not a token of the acting tenant, or already cleaned up. `409`: the token has "
+        "been used; if a client was registered with it, delete that client. Repeating a "
+        "revocation succeeds (§27.1, contract 1.75)."
+    ),
+    "federation.update_config": (
+        "Setting or clearing `apple_team_id` and `apple_key_id` needs `client_secret` in the "
+        "same request, else `400` (§27.17 (h))."
+    ),
 }
 
 # Local checks a generated operation runs before any I/O, by name of a function
 # in the hand-written `ManagementChecks` taking the operation name and the body.
 PRECHECKS: dict[str, str] = {
     "saml.parse_sp_metadata": "parseSpMetadataExactlyOne",
+    "roles.assign_to_user": "tenantScopeNotEmpty",
+    "roles.assign_to_group": "tenantScopeNotEmpty",
+    "roles.assign_to_service_account": "tenantScopeNotEmpty",
 }
 
 # Operations whose registry body is `untyped` (the spec's nullable
@@ -1062,11 +1089,18 @@ def emit_enum(name: str, schema: Any) -> str:
 # left as a hard requirement -- rather than the schema's literal "required".
 DEFAULT_TRUE_FIELDS = {"inherit"}
 
-# The same shape with the opposite default, keyed by (schema, member) because
+# The same shape with other defaults, keyed by (schema, member) because
 # the default is the contract's, per member. §27.15 note 6 (contract 1.60):
 # `FederationConfigResponse.allow_sha1_signatures` is required in the export,
 # but a server older than 1.0.0 sends none, and its absence means `false`.
-DEFAULT_FALSE_FIELDS = {("FederationConfigResponse", "allow_sha1_signatures")}
+#
+# §27.17 (p) (contract 1.75) adds three members that a server up to 1.7.1 omits.
+OLDER_SERVER_DEFAULTS = {
+    ("FederationConfigResponse", "allow_sha1_signatures"): ("false", "older than 1.0.0", "§27.15 note 6"),
+    ("FederationConfigResponse", "manages_accounts"): ("false", "older than 1.8.0", "§27.17 (p)"),
+    ("TokenExchangeTrustResponse", "allowed_client_ids"): ("emptyList()", "older than 1.8.0", "§27.17 (p)"),
+    ("TokenExchangeTrustResponse", "single_use"): ("false", "older than 1.8.0", "§27.17 (p)"),
+}
 
 
 def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
@@ -1103,10 +1137,11 @@ def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
             doc += (" -- NULL IS NOT ABSENT (§27.4 rule 5): `JsonNullable.Absent` (the "
                     "default) is not sent and was not received, `JsonNullable.Null` is an "
                     "explicit `null`, `JsonNullable.Value(x)` carries x.")
-        if (name, f["wire"]) in DEFAULT_FALSE_FIELDS and f["required"]:
-            doc += (" A server that omits this (older than 1.0.0) means `false`, which is "
+        if (name, f["wire"]) in OLDER_SERVER_DEFAULTS and f["required"]:
+            value, server, cite = OLDER_SERVER_DEFAULTS[(name, f["wire"])]
+            doc += (f" A server that omits this ({server}) means `{value}`, which is "
                     "this property's default rather than a decode failure on the whole "
-                    "response (CONTRACT §27.15 note 6).")
+                    f"response (CONTRACT {cite}).")
         if f["wire"] in DEFAULT_TRUE_FIELDS and f["required"]:
             doc += (" A server that omits this (older than contract 1.51) means `true` -- "
                     "reaches descendants -- which is this property's default rather than a "
@@ -1125,9 +1160,8 @@ def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
             # §27.13 S-10 rule 3: required-on-the-wire, defaulted here -- see
             # DEFAULT_TRUE_FIELDS. Neither nullable nor a hard requirement.
             default, nullable = " = true", ""
-        elif (name, f["wire"]) in DEFAULT_FALSE_FIELDS and f["required"] and f["type"] == "Boolean":
-            # §27.15 note 6: absent from an older server's response is `false`.
-            default, nullable = " = false", ""
+        elif (name, f["wire"]) in OLDER_SERVER_DEFAULTS and f["required"]:
+            default, nullable = f" = {OLDER_SERVER_DEFAULTS[(name, f['wire'])][0]}", ""
         elif f.get("explicit_null"):
             # EXPLICIT_NULL_FIELDS: absent is the default, and it is not null.
             default, nullable = " = JsonNullable.Absent", ""
@@ -1972,7 +2006,7 @@ def emit_test() -> str:
             lines.append(f'        mount("{op["method"]}", "{route}", '
                          f'{op["response"]["status"]}, body)')
             if shape == "unit":
-                lines.append(f"        {call}")
+                lines.append(f"        assertEquals(Unit, {call})")
             else:
                 lines.append(f"        val result = {call}")
                 model = (ret[len("Page<"):-1] if shape == "page"

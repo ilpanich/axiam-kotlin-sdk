@@ -1,5 +1,7 @@
 package io.axiam.sdk.internal
 
+import io.axiam.sdk.errors.AuthError
+
 /**
  * The §9 single-flight refresh guard (CONTRACT.md §9): at most ONE in-flight
  * `POST /api/v1/auth/refresh` across any number of concurrent coroutines that
@@ -21,17 +23,25 @@ package io.axiam.sdk.internal
  * failure, as the original throwable instance, and the guard does not
  * re-attempt. The caller must re-authenticate.
  */
-class RefreshGuard {
+class RefreshGuard(
+    // §9 rule 8: a result or a flight of an earlier session is neither handed out nor joined.
+    private val sessionGeneration: () -> Long = { 0L },
+) {
 
     private val flight = SingleFlight<TokenPair>()
+
+    // The token the last successful refresh replaced.
+    @Volatile private var replaced: String? = null
 
     // The last successfully refreshed pair. @Volatile so a hot-path reader
     // (cachedAccessToken) sees the refreshing coroutine's write.
     @Volatile
-    private var current: TokenPair? = null
+    private var current: Pair<Long, TokenPair>? = null
+
+    private fun held(): TokenPair? = current?.takeIf { it.first == sessionGeneration() }?.second
 
     /** Non-blocking read of the last cached access token, or `null`. */
-    fun cachedAccessToken(): String? = current?.access
+    fun cachedAccessToken(): String? = held()?.access
 
     /**
      * Visible-for-testing seam; see [SingleFlight.afterPublishHook]. Never set
@@ -66,10 +76,37 @@ class RefreshGuard {
     suspend fun refreshIfNeeded(
         observedAccessToken: String,
         doRefresh: suspend () -> TokenPair,
-    ): TokenPair = flight.run(
-        // Someone already refreshed while we waited for the lock.
-        fastPath = { current?.takeIf { it.access != observedAccessToken } },
-        beforePublish = { current = it },
-        block = doRefresh,
-    )
+    ): TokenPair = refreshIfNeeded(observedAccessToken, sessionGeneration(), doRefresh)
+
+    /**
+     * As [refreshIfNeeded], for a caller whose need arose under [askedUnder]: once that session has
+     * been replaced or ended the caller neither starts nor joins a refresh (CONTRACT.md §9 rule 8).
+     */
+    internal suspend fun refreshIfNeeded(
+        observedAccessToken: String,
+        askedUnder: Long,
+        doRefresh: suspend () -> TokenPair,
+    ): TokenPair {
+        if (askedUnder != sessionGeneration()) {
+            throw AuthError("the session changed (login, logout or close); it is not refreshed for an earlier one")
+        }
+        return flight.run(
+            key = askedUnder,
+            // Someone already refreshed while we waited for the lock.
+            // §9 rule 6(d): a settled result is only for a caller that still holds the token it
+            // replaced. Anyone else refreshes anew.
+            fastPath = {
+                held()?.takeIf {
+                    observedAccessToken.isNotEmpty() && replaced == observedAccessToken &&
+                        it.access != observedAccessToken
+                }
+            },
+            beforePublish = {
+                replaced = observedAccessToken
+                current = askedUnder to it
+            },
+            joinSettled = false,
+            block = doRefresh,
+        )
+    }
 }

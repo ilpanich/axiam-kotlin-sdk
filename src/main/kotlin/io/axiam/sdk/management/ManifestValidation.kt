@@ -1,6 +1,6 @@
 package io.axiam.sdk.management
 
-import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.management.models.NetworkSegmentKind
 import io.axiam.sdk.management.models.RadiusServiceType
 import io.axiam.sdk.management.models.RadiusTerminationAction
@@ -40,9 +40,20 @@ internal object ManifestValidation {
         duplicates(manifest.groups.map { it.key }, "group", problems)
         duplicates(manifest.users.map { it.key }, "user", problems)
         duplicates(manifest.serviceAccounts.map { it.key }, "service_account", problems)
+        // §27.6.1 item 4: the natural name is what the plan matches on, so two specs may not share one.
+        uniqueNames("role", manifest.roles.map { it.key to it.name }, problems)
+        uniqueNames("group", manifest.groups.map { it.key to it.name }, problems)
+        uniqueNames("user", manifest.users.map { it.key to it.username }, problems)
+        uniqueNames("service_account", manifest.serviceAccounts.map { it.key to it.name }, problems)
 
+        // §27.6.1: two entries of one name under one parent would create one resource twice.
+        val named = mutableSetOf<Pair<String?, String>>()
         for (resource in manifest.resources) {
             val parent = resource.parent
+            if (!named.add(parent to resource.name)) {
+                val under = if (parent == null) "no parent" else "parent '$parent'"
+                problems += "resource name '${resource.name}' is declared more than once under $under"
+            }
             if (parent != null && parent !in resourceKeys) {
                 problems += "resource '${resource.key}' names parent '$parent', which no " +
                     "resource declares"
@@ -85,7 +96,7 @@ internal object ManifestValidation {
         network(manifest.network, problems)
 
         if (problems.isNotEmpty()) {
-            throw NetworkError(
+            throw ValidationError(
                 "this manifest cannot be reconciled:\n  - " + problems.joinToString("\n  - ") +
                     "\n\nNothing was sent: §27.6 rule 1 refuses a manifest before the first " +
                     "request rather than part-way through an apply.",
@@ -97,11 +108,10 @@ internal object ManifestValidation {
      * Shared reference/consistency checks for a subject's [ManagementManifest.RoleBinding]
      * list — groups, users and service accounts alike (§27.6.1 item 2).
      *
-     * Two checks beyond "does the key exist": one role bound MORE THAN ONCE to
-     * one subject (plain and scoped both count — `has_role` is
-     * `UNIQUE(subject, role)`, so a second binding of the same role is a state
-     * the server cannot hold, refused here rather than as a 409 half-way
-     * through an apply), and a GLOBAL role bound `inherit: false` (a global
+     * Two checks beyond "does the key exist": one role bound twice to one
+     * subject at the same resource, or twice tenant-wide (the server keys an
+     * assignment on (subject, role, resource), whatever `inherit` says, so this
+     * is refused here rather than as a 409 half-way through an apply), and a GLOBAL role bound `inherit: false` (a global
      * role has no resource to stop at).
      */
     private fun bindings(
@@ -113,7 +123,7 @@ internal object ManifestValidation {
         problems: MutableList<String>,
     ) {
         for ((subjectKey, roleBindings) in subjects) {
-            val seenRoles = mutableSetOf<String>()
+            val seen = mutableSetOf<Pair<String, String?>>()
             for (binding in roleBindings) {
                 if (binding.role !in roleKeys) {
                     problems += "$what '$subjectKey' holds role '${binding.role}', which no role declares"
@@ -129,10 +139,11 @@ internal object ManifestValidation {
                             "stop at (§27.6.1 item 2)"
                     }
                 }
-                if (!seenRoles.add(binding.role)) {
-                    problems += "$what '$subjectKey' binds role '${binding.role}' more than once " +
-                        "(plain and/or scoped); one subject can hold one role at most once " +
-                        "(has_role is UNIQUE(subject, role))"
+                val resource = (binding as? ManagementManifest.RoleBinding.Scoped)?.resource
+                if (!seen.add(binding.role to resource)) {
+                    val place = resource?.let { "on resource '$it'" } ?: "tenant-wide"
+                    problems += "$what '$subjectKey' binds role '${binding.role}' $place more than once; " +
+                        "a subject holds a role at most once per scope"
                 }
             }
         }
@@ -183,6 +194,14 @@ internal object ManifestValidation {
         network.profiles.groupingBy { it.segment }.eachCount().filterValues { it > 1 }.keys.sorted().forEach {
             problems += "network segment '$it' has more than one profile; a profile is keyed by its " +
                 "segment, so a segment has at most one"
+        }
+    }
+
+    private fun uniqueNames(what: String, keyed: List<Pair<String, String>>, problems: MutableList<String>) {
+        val seen = mutableMapOf<String, String>()
+        for ((key, name) in keyed) {
+            val first = seen.putIfAbsent(name, key)
+            if (first != null) problems += "$what '$name' is declared by keys '$first' and '$key'"
         }
     }
 

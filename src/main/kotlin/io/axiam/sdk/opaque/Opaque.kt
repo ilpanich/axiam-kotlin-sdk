@@ -102,6 +102,18 @@ public object Opaque {
     }
 
     /**
+     * Refuses a password the C ABI would cut short: it takes NUL-terminated strings, so
+     * everything after an embedded NUL would be dropped. The message never echoes it.
+     */
+    internal fun requireNoNul(password: CharArray) {
+        if ('\u0000' in password) {
+            throw NetworkError(
+                "OPAQUE: the password contains a NUL character, which libaxiam_opaque_ffi cannot carry",
+            )
+        }
+    }
+
+    /**
      * Encodes a password as NUL-terminated UTF-8, without an intermediate
      * [String].
      *
@@ -115,6 +127,7 @@ public object Opaque {
      * returned array.
      */
     internal fun nulTerminatedUtf8(password: CharArray): ByteArray {
+        requireNoNul(password)
         val encoded = StandardCharsets.UTF_8.encode(CharBuffer.wrap(password))
         val out = ByteArray(encoded.remaining() + 1)
         encoded.get(out, 0, out.size - 1)

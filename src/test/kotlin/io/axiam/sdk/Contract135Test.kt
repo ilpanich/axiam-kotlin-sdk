@@ -1,6 +1,7 @@
 package io.axiam.sdk
 
 import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.management.ManagementSupport
 import io.axiam.sdk.management.models.AssignRoleToGroupRequest
 import io.axiam.sdk.management.models.AssignRoleToServiceAccountRequest
@@ -143,6 +144,36 @@ class Contract135Test {
     }
 
     @Test
+    @DisplayName("§5.2.2, contract 1.75: tenant_name is a label, and null when the server sends none")
+    fun tenantNameIsReported() {
+        val named = signIn("{\"tenant_id\":\"$ACTING_TENANT\",\"tenant_name\":\"Acme Production\"}")
+        assertEquals("Acme Production", named.scope?.actingTenantName)
+
+        for (rest in listOf("", ",\"tenant_name\":null")) {
+            val unnamed = signIn("{\"tenant_id\":\"$ACTING_TENANT\"$rest}")
+            assertEquals(UUID.fromString(ACTING_TENANT), unnamed.scope?.actingTenantId)
+            assertNull(unnamed.scope?.actingTenantName)
+        }
+    }
+
+    @Test
+    @DisplayName("The 1.7.1 constructors and copy of PrincipalScope stay for compiled callers")
+    fun principalScopeStaysCompatible() {
+        val id = UUID.fromString(ACTING_TENANT)
+        val uuid = UUID::class.java
+        val old = arrayOf(uuid, uuid, String::class.java, uuid, List::class.java)
+        assertEquals(PrincipalScope(), PrincipalScope::class.java.getConstructor().newInstance())
+        val made = PrincipalScope::class.java.getConstructor(*old).newInstance(id, null, null, null, null)
+        assertEquals(PrincipalScope(actingTenantId = id), made)
+
+        val copied = PrincipalScope::class.java.getMethod("copy", *old)
+            .invoke(made.copy(actingTenantName = "Acme"), id, id, null, null, null) as PrincipalScope
+        assertEquals("Acme", copied.actingTenantName)
+        assertEquals(id, copied.principalTenantId)
+        assertEquals(copied, compiledCopy(copied, old.size))
+    }
+
+    @Test
     @DisplayName("§5.2.3 rule 3: reachableTenantIds narrows an organization-level principal")
     fun reachableTenantIdsNarrowsAnOrganizationLevelPrincipal() {
         val result = signIn(
@@ -235,26 +266,43 @@ class Contract135Test {
     // -----------------------------------------------------------------
 
     @Test
-    @DisplayName("§5.2.3 rule 1: an empty tenant_scope never reaches the wire")
-    fun anEmptyTenantScopeNeverReachesTheWire() {
-        // `[]` is refused with 400, and an empty list is what building the field
-        // from a filtered collection produces for "no tenants named", so both
-        // spellings of absent must travel the same way: by not appearing.
-        val userId = UUID.fromString("77777777-7777-4777-8777-777777777777")
-
-        val omitted = encode(
-            AssignRoleToUserRequest.serializer(),
-            AssignRoleToUserRequest(userId = userId),
-        )
-        val empty = encode(
-            AssignRoleToUserRequest.serializer(),
-            AssignRoleToUserRequest(userId = userId, tenantScope = emptyList()),
-        )
-
-        assertNull(omitted["tenant_scope"])
-        assertNull(empty["tenant_scope"])
-        // ...and the rest of the body is untouched by the removal.
-        assertEquals(userId.toString(), empty["user_id"]?.jsonPrimitive?.content)
+    @DisplayName("§5.2.3 rule 1: an empty tenant_scope is refused, and nothing is sent")
+    fun anEmptyTenantScopeIsRefusedAndNothingIsSent() {
+        // Leaving the member out would assign the role for every tenant.
+        val role = UUID.fromString("66666666-6666-4666-8666-666666666666")
+        val id = UUID.fromString("77777777-7777-4777-8777-777777777777")
+        server.dispatcher = ScopedServer("""{"tenant_id":"$ACTING_TENANT"}""")
+        runBlocking {
+            TestSupport.clientFor(server).use { client ->
+                client.login("alice@example.com", PASSWORD_TEXT)
+                val sent = server.requestCount
+                val calls: List<suspend () -> Unit> = listOf(
+                    {
+                        client.management().roles().assignToUser(
+                            role,
+                            AssignRoleToUserRequest(userId = id, tenantScope = emptyList()),
+                        )
+                    },
+                    {
+                        client.management().roles().assignToGroup(
+                            role,
+                            AssignRoleToGroupRequest(groupId = id, tenantScope = emptyList()),
+                        )
+                    },
+                    {
+                        client.management().roles().assignToServiceAccount(
+                            role,
+                            AssignRoleToServiceAccountRequest(serviceAccountId = id, tenantScope = emptyList()),
+                        )
+                    },
+                )
+                for (call in calls) {
+                    val refused = assertThrows<ValidationError> { runBlocking { call() } }
+                    assertTrue(refused.message.orEmpty().contains("tenant_scope"))
+                }
+                assertEquals(sent, server.requestCount)
+            }
+        }
     }
 
     @Test

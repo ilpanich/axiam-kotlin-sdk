@@ -1,5 +1,6 @@
 package io.axiam.sdk.internal
 
+import io.axiam.sdk.errors.AuthError
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -39,7 +40,15 @@ import okhttp3.Response
 class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        val original = chain.request()
+        var original = chain.request()
+        // A logout's own requests: their headers are complete.
+        if (original.tag(Detached::class.java) != null) return chain.proceed(original)
+        // §9 rule 8: the session this request belongs to, read before anything is attached.
+        if (original.tag(SessionTag::class.java) == null) {
+            original = original.newBuilder()
+                .tag(SessionTag::class.java, SessionTag(session.sessionGeneration(), false))
+                .build()
+        }
         val sameHost = session.isBaseHost(original.url.host)
         // CONTRACT.md §12.1 rule 3 / §6.1 rule 11 / §14.6 (contract 1.62, C162-05):
         // a request to `/oauth2/*` never carries a session's or an adopted
@@ -50,13 +59,21 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
         val oauth2 = session.isOauth2Request(original.url)
         val credentialFree = oauth2 || original.header(NO_SESSION_CREDENTIALS_HEADER) != null
 
+        // §9 rule 9: after logout or close an authenticated call fails here, with no wire call.
+        if (sameHost && !credentialFree && original.header("Authorization") == null &&
+            needsSession(original.url.encodedPath) && session.isSignedOut()
+        ) {
+            throw AuthError("no active session: logged out or closed — call login() again")
+        }
+
         val builder = original.newBuilder()
         // Mark so the network interceptor also drops the jar's cookies.
         if (oauth2) builder.header(NO_SESSION_CREDENTIALS_HEADER, "1")
 
         if (sameHost) {
             builder.header("X-Tenant-ID", session.tenantId())
-            if (!credentialFree) {
+            // §9 rule 10: a sign-in carries nothing of the session before it
+            if (!credentialFree && original.tag(SignIn::class.java) == null) {
                 // CONTRACT.md §6.1 rule 6: an adopted device token is a BEARER
                 // credential, never a cookie, and rides ALONE — no CSRF
                 // forwarding (there is no fresh one to forward; the response
@@ -79,12 +96,25 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
             }
         }
 
-        val response = chain.proceed(builder.build())
-        response.header("X-CSRF-Token")?.let { session.setCsrfToken(it) }
-        return response
+        // Only SessionState.guardSessionCookies stores what a response sets.
+        return chain.proceed(builder.build())
+    }
+
+    /** Whether [path] is an operation that acts for the signed-in caller. */
+    private fun needsSession(path: String): Boolean {
+        val at = path.indexOf("/api/v1/")
+        if (at < 0) return false
+        val operation = path.substring(at + "/api/v1/".length)
+        if (!operation.startsWith("auth/")) return true
+        return operation in SESSION_AUTH_OPERATIONS ||
+            operation.startsWith("auth/webauthn/register/") ||
+            operation.startsWith("auth/webauthn/credentials")
     }
 
     companion object {
+        private val SESSION_AUTH_OPERATIONS =
+            setOf("auth/logout", "auth/me", "auth/mfa/enroll", "auth/mfa/confirm")
+
         private val STATE_CHANGING = setOf("POST", "PUT", "PATCH", "DELETE")
 
         /**

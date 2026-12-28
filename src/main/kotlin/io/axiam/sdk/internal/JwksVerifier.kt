@@ -17,6 +17,7 @@ import com.nimbusds.jose.util.Base64URL
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import io.axiam.sdk.errors.AuthError
+import io.axiam.sdk.oidc.RptPermission
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -175,6 +176,10 @@ class JwksVerifier private constructor(
      *   whatever its value (`null` included) and whatever `typ` says. It is
      *   read from the verified payload itself, not from a claims model that
      *   would drop an unknown or null member.
+     * - rule 13 `sub`: a non-empty JSON string, read from the verified payload
+     *   itself for the same reason.
+     * - rule 14 `permissions`: a payload with the member is refused unless
+     *   [acceptPermissionTokens], and then admitted only when it is well formed.
      * - rule 12 `kid`: REQUIRED — enforced by key selection, which has no
      *   "the only key in the set" fallback.
      *
@@ -184,20 +189,30 @@ class JwksVerifier private constructor(
      *
      * @throws AuthError if [token] fails signature verification or rules 10-12.
      */
-    internal fun verifyAccessTokenSignature(token: String): JWTClaimsSet {
+    internal fun verifyAccessTokenSignature(token: String, acceptPermissionTokens: Boolean = false): JWTClaimsSet {
         val jwt = verifiedJwt(token)
-        assertAccessTokenShape(jwt)
+        assertAccessTokenShape(jwt, acceptPermissionTokens)
         return jwt.claims()
     }
 
     private fun SignedJWT.claims(): JWTClaimsSet =
         try {
-            jwtClaimsSet
+            roundedClaims()
         } catch (e: Exception) {
             throw AuthError("malformed claims: ${e.message}")
         }
 
-    private fun assertAccessTokenShape(jwt: SignedJWT) {
+    /** The claims model, with a fractional `nbf` or `iat` rounded up first (it rounds every time down). */
+    private fun SignedJWT.roundedClaims(): JWTClaimsSet {
+        val raw = payload.toJSONObject() ?: return jwtClaimsSet
+        val rounded = LinkedHashMap<String, Any?>(raw)
+        for (name in listOf("nbf", "iat")) {
+            (rounded[name] as? Number)?.let { rounded[name] = TimeClaims.roundUp(it) }
+        }
+        return JWTClaimsSet.parse(rounded)
+    }
+
+    private fun assertAccessTokenShape(jwt: SignedJWT, acceptPermissionTokens: Boolean) {
         // Rule 10.
         val typ = jwt.header.type?.type
         if (typ != null) {
@@ -215,7 +230,32 @@ class JwksVerifier private constructor(
         if (payload != null && payload.containsKey("purpose")) {
             throw AuthError("token carries a purpose claim: only an access token is accepted here (CONTRACT.md §10.1 rule 11)")
         }
+        // Rule 13. The claims model would render a numeric `sub` as text.
+        if ((payload?.get("sub") as? String).isNullOrEmpty()) {
+            throw AuthError("token sub is missing or not a non-empty string (CONTRACT.md §10.1 rule 13)")
+        }
+        // Rule 14. The member's presence marks a permission token, whatever its value.
+        if (payload != null && "permissions" in payload) {
+            if (!acceptPermissionTokens) {
+                throw AuthError(
+                    "token is a permission token (RPT), which is not a sign-in; see " +
+                        "acceptPermissionTokens (CONTRACT.md §10.1 rule 14)",
+                )
+            }
+            if (!isWellFormedPermissions(payload["permissions"])) {
+                throw AuthError("malformed permissions claim (CONTRACT.md §10.1 rule 14)")
+            }
+        }
     }
+
+    /** An array of `{resource_id: UUID, resource_scopes: [string], exp: NumericDate}`; `[]` included. */
+    private fun isWellFormedPermissions(claim: Any?): Boolean =
+        claim is List<*> && claim.all { entry ->
+            entry is Map<*, *> &&
+                (entry["resource_id"] as? String)?.let(UUID_TEXT::matches) == true &&
+                (entry["resource_scopes"] as? List<*>)?.all { it is String } == true &&
+                TimeClaims.isNumericDate(entry["exp"])
+        }
 
     private fun verifiedJwt(token: String): SignedJWT {
         val parts = token.split(".")
@@ -259,6 +299,7 @@ class JwksVerifier private constructor(
         if (!valid) {
             throw AuthError("invalid token signature")
         }
+        assertTimeClaimsInRange(jwt)
         return jwt
     }
 
@@ -328,10 +369,31 @@ class JwksVerifier private constructor(
         if (!valid) {
             throw idTokenError("invalid_signature", "invalid token signature")
         }
+        assertTimeClaimsInRange(jwt)
+        // §12.4 rule 8 and §12.7.3 rule 5: a sub, where present, is a non-empty string. Read from
+        // the raw payload: the claims model turns a number into text.
+        val raw = jwt.payload.toJSONObject()
+        if (raw != null && "sub" in raw && (raw["sub"] as? String).isNullOrEmpty()) {
+            throw idTokenError("invalid_signature", "sub is not a non-empty string")
+        }
         return try {
-            jwt.jwtClaimsSet
+            jwt.roundedClaims()
         } catch (e: Exception) {
             throw idTokenError("invalid_signature", "malformed claims: ${e.message}")
+        }
+    }
+
+    /**
+     * Refuses an `exp`, `nbf` or `iat` that is present and not a number in
+     * [TimeClaims]' range, before any arithmetic: the claims model multiplies it
+     * into a [java.util.Date], where a huge value wraps.
+     */
+    private fun assertTimeClaimsInRange(jwt: SignedJWT) {
+        val payload = jwt.payload.toJSONObject() ?: return
+        for (name in listOf("exp", "nbf", "iat")) {
+            if (name in payload && !TimeClaims.isNumericDate(payload[name])) {
+                throw AuthError("token $name is out of range")
+            }
         }
     }
 
@@ -363,7 +425,7 @@ class JwksVerifier private constructor(
             .keyID(header.keyID)
             .keyUses(KeyUse.SIGNATURE, null)
             .algorithms(JWSAlgorithm.EdDSA, null)
-            .curves(Curve.Ed25519, Curve.Ed448)
+            .curves(Curve.Ed25519)
             .build()
         val selector = JWKSelector(matcher)
 
@@ -543,7 +605,8 @@ class JwksVerifier private constructor(
                         }
                         out.toString(Charsets.UTF_8)
                     }
-                    val keys = parseEntries(body)
+                    // An entry counts toward "holding at least one key" even when it is not usable.
+                    val keys = Jwks.entries(body)?.takeIf { it.isNotEmpty() }?.let(Jwks::usableKeys)
                     if (keys == null) {
                         Refresh.Failed
                     } else {
@@ -557,30 +620,6 @@ class JwksVerifier private constructor(
         } finally {
             conn?.disconnect()
         }
-    }
-
-    /**
-     * Parses a JWKS body entry by entry. An entry that is a JSON object with a string `kty` counts toward
-     * "holding at least one key" even if this library cannot build a usable JWK from it (it is skipped);
-     * `null` when the body is not a JWKS document or no entry is such an object.
-     */
-    private fun parseEntries(body: String): JWKSet? {
-        val json = com.nimbusds.jose.util.JSONObjectUtils.parse(body)
-        val entries = json["keys"] as? List<*> ?: return null
-        var wellFormed = 0
-        val usable = ArrayList<JWK>()
-        for (e in entries) {
-            val m = e as? Map<*, *> ?: continue
-            if (m["kty"] !is String) continue
-            wellFormed++
-            try {
-                @Suppress("UNCHECKED_CAST")
-                usable.add(JWK.parse(m as Map<String, Any>))
-            } catch (_: Exception) {
-                // unusable here, skipped
-            }
-        }
-        return if (wellFormed == 0) null else JWKSet(usable)
     }
 
     /** An `ETag` worth storing and echoing: printable ASCII only, at most 256 bytes; otherwise none. */
@@ -686,11 +725,34 @@ class JwksVerifier private constructor(
         /** The stale-if-error bound beyond the TTL: held keys verify until TTL + 300 s after the last successful fetch. */
         private const val MAX_STALE_NANOS: Long = 300_000_000_000L
 
+        private val UUID_TEXT =
+            Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+        /**
+         * The permissions of an admitted token, without the entries past their
+         * own `exp`; `null` when it is not a permission token. The claim's shape
+         * was checked by [verifyAccessTokenSignature].
+         */
+        internal fun unexpiredPermissions(
+            claims: JWTClaimsSet,
+            nowEpochSec: Long = System.currentTimeMillis() / 1000,
+        ): List<RptPermission>? =
+            (claims.getClaim("permissions") as? List<*>)
+                ?.map { entry ->
+                    entry as Map<*, *>
+                    RptPermission(
+                        entry["resource_id"] as String,
+                        (entry["resource_scopes"] as List<*>).map { it as String },
+                        (entry["exp"] as Number).toLong(),
+                    )
+                }
+                ?.filter { it.exp > nowEpochSec - CLOCK_SKEW_SECONDS }
+
         /** CONTRACT.md §10.1 rule 10 — the `typ` an access token carries (RFC 9068 §2.1), lower-cased. */
         private const val ACCESS_TOKEN_TYP = "at+jwt"
 
         /**
-         * CONTRACT.md §10.1 rules 2-7 — the **minimum local-verification set**,
+         * CONTRACT.md §10.1 rules 2-7 and 13 — the **minimum local-verification set**,
          * applied to an already-signature-verified [claims] set (rule 1 lives
          * in [verifySignatureOnlyUnchecked]). Together those two calls are the
          * whole guard; neither is sufficient alone.
@@ -710,6 +772,7 @@ class JwksVerifier private constructor(
          * - rule 5 `iss` — checked only when [expectedIssuer] is configured.
          * - rule 6 `aud` — checked only when [expectedAudience] is configured.
          * - rule 7 — both time comparisons allow [CLOCK_SKEW_SECONDS].
+         * - rule 13 `sub` — REQUIRED and non-empty.
          *
          * @param nowEpochSec current time in epoch seconds — injectable so a
          *   test can pin it.
@@ -736,6 +799,11 @@ class JwksVerifier private constructor(
 
             // Rule 4 — tenant binding.
             assertTenant(claims, configuredTenantId)
+
+            // Rule 13 — a token that names nobody authenticates nobody.
+            if (claims.subject.isNullOrEmpty()) {
+                throw AuthError("token has no subject (sub) claim")
+            }
 
             // Rule 5 — issuer, only when the SDK was configured with one.
             if (expectedIssuer != null) {

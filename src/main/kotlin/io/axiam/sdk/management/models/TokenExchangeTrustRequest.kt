@@ -21,20 +21,28 @@ import kotlinx.serialization.json.JsonElement
  *
  * @property acceptedAudiences Audiences an incoming subject token may name. Required
  *     (non-empty) when `enabled`; there is deliberately no accept-all value.
+ * @property allowedClientIds The OAuth2 clients (`client_id`) that may exchange this
+ *     provider's tokens. Empty means any client registered for the exchange grant. At most 64
+ *     entries, none blank, each a client of this tenant. **Omitted on an update, the stored list
+ *     is kept**, unlike the other members; send `&#91;&#93;` to clear it.
  * @property enabled Off unless explicitly enabled. Configuring a provider for *login* is not
  *     agreement to accept its tokens as API credentials.
  * @property maxLifetimeSecs Per-provider ceiling on the issued AXIAM token's lifetime.
  * @property maxTokenAgeSecs Bound on `now - iat`, independent of the token's own `exp`.
  * @property scopeMap External asserted value -> AXIAM scopes. Deny-by-default: an external
  *     value with no entry contributes nothing.
+ * @property singleUse Accept each token of this provider for one exchange only. `false` by
+ *     default. **Omitted on an update, the stored value is kept.**
  * @property subjectMapping `linked_only` (default) or `jit_provision`.
  */
 @Serializable
 data class TokenExchangeTrustRequest(
     @SerialName("accepted_audiences") val acceptedAudiences: List<String>? = null,
+    @SerialName("allowed_client_ids") val allowedClientIds: List<String>? = null,
     @SerialName("enabled") val enabled: Boolean? = null,
     @SerialName("max_lifetime_secs") val maxLifetimeSecs: Long? = null,
     @SerialName("max_token_age_secs") val maxTokenAgeSecs: Long? = null,
     @SerialName("scope_map") val scopeMap: JsonElement? = null,
+    @SerialName("single_use") val singleUse: Boolean? = null,
     @SerialName("subject_mapping") val subjectMapping: String? = null,
 )

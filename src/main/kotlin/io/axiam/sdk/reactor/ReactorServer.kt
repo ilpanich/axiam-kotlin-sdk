@@ -142,7 +142,9 @@ public class ReactorServeOptions(
         require((queue == null) != (reactorId == null)) {
             "supply exactly one of queue or reactorId"
         }
-        require(freshnessSkew.isPositive()) { "freshnessSkew must be positive" }
+        // Refused here, before anything connects, not once per delivery (§8 rule 1).
+        ReactorProtocol.requireSigningKey(signingKey.expose(), "signingKey")
+        require(freshnessSkew.isPositive() && freshnessSkew.isFinite()) { "freshnessSkew must be positive and finite" }
         require(shutdownGrace.isPositive()) { "shutdownGrace must be positive" }
     }
 

@@ -183,4 +183,30 @@ class Oauth2ClientsApi internal constructor(
         )
         return ManagementSupport.decodeList("oauth2_clients.list_registration_tokens", RegistrationTokenResponse.serializer(), node)
     }
+
+    /**
+     * Ends an initial access token that has not been used, so that a handle that reached the wrong
+     * hands registers nothing. Gated on `oauth2_clients:delete`. A registration that presents it
+     * afterwards gets the answer every unusable token gets.
+     *
+     * Issues `DELETE /api/v1/oauth2-clients/registration-tokens/{token_id}`.
+     *
+     * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
+     * that look idempotent.
+     *
+     * `404`: not a token of the acting tenant, or already cleaned up. `409`: the token has been
+     * used; if a client was registered with it, delete that client. Repeating a revocation
+     * succeeds (§27.1, contract 1.75).
+     *
+     * @param tokenId the token id to address
+     */
+    suspend fun revokeRegistrationToken(tokenId: UUID) {
+        val path = "/api/v1/oauth2-clients/registration-tokens/${tokenId}"
+        transport.send(
+            operation = "oauth2_clients.revoke_registration_token",
+            method = "DELETE",
+            pathTemplate = "/api/v1/oauth2-clients/registration-tokens/{token_id}",
+            path = path,
+        )
+    }
 }

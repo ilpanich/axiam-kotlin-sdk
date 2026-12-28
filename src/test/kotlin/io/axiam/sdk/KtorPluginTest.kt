@@ -9,7 +9,9 @@ import com.nimbusds.jose.jwk.OctetKeyPair
 import com.nimbusds.jose.jwk.gen.OctetKeyPairGenerator
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
+import io.axiam.sdk.annotations.AxiamRequireAccess
 import io.axiam.sdk.ktor.AxiamAuthentication
+import io.axiam.sdk.ktor.enforce
 import io.axiam.sdk.ktor.requireAccess
 import io.axiam.sdk.ktor.requireAuth
 import io.axiam.sdk.ktor.requireRole
@@ -38,6 +40,7 @@ class KtorPluginTest {
 
     private lateinit var backend: MockWebServer
     private lateinit var signingKey: OctetKeyPair
+    private val checks = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val allowUuid = "33333333-3333-3333-3333-333333333333"
     private val denyUuid = "44444444-4444-4444-4444-444444444444"
     private val authzErrorUuid = "66666666-6666-6666-6666-666666666666"
@@ -56,6 +59,7 @@ class KtorPluginTest {
                         .setBody(JWKSet(signingKey.toPublicJWK()).toString())
                     path.startsWith("/api/v1/authz/check") -> {
                         val body = request.body.readUtf8()
+                        checks += body
                         when {
                             body.contains(authzErrorUuid) -> MockResponse().setResponseCode(403).setBody("{}")
                             body.contains(authErrorUuid) -> MockResponse().setResponseCode(401).setBody("{}")
@@ -90,7 +94,7 @@ class KtorPluginTest {
         return jwt.serialize()
     }
 
-    private fun client() = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).build()
+    private fun client() = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience().build()
 
     @Test
     fun `requireAuth rejects an unauthenticated request with 401`() = testApplication {
@@ -173,6 +177,42 @@ class KtorPluginTest {
         assertEquals(HttpStatusCode.OK, client.get("/docs/$allowUuid", auth).status)
         assertEquals(HttpStatusCode.Forbidden, client.get("/docs/$denyUuid", auth).status)
         assertEquals(HttpStatusCode.BadRequest, client.get("/docs/not-a-uuid", auth).status)
+        axiam.close()
+    }
+
+    /** §11.2 rule 13: the check asks about the request's user, never the application's account. */
+    @Test
+    fun `requireAccess and enforce ask about the verified user, and ask nothing without one`() = testApplication {
+        val axiam = client()
+        val annotation = AxiamRequireAccess(action = "read", resourceParam = "id")
+        application {
+            install(AxiamAuthentication) { this.client = axiam }
+            routing {
+                get("/helper/{id}") {
+                    call.requireAccess("read", call.parameters["id"] ?: "") ?: return@get
+                    call.respondText("ok")
+                }
+                get("/annotated/{id}") {
+                    call.enforce(annotation) ?: return@get
+                    call.respondText("ok")
+                }
+            }
+        }
+        for (route in listOf("helper", "annotated")) {
+            checks.clear()
+            assertEquals(HttpStatusCode.Unauthorized, client.get("/$route/$allowUuid").status)
+            assertEquals(0, checks.size, route)
+
+            val answer = client.get("/$route/$allowUuid") { header("Authorization", "Bearer ${token()}") }
+            assertEquals(HttpStatusCode.OK, answer.status)
+            assertEquals(1, checks.size, route)
+            val sent = kotlinx.serialization.json.Json.parseToJsonElement(checks.single())
+            assertEquals(
+                kotlinx.serialization.json.JsonPrimitive("user-1"),
+                (sent as kotlinx.serialization.json.JsonObject)["subject_id"],
+                route,
+            )
+        }
         axiam.close()
     }
 

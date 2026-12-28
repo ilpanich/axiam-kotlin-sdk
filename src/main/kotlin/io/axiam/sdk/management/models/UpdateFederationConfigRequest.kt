@@ -54,6 +54,8 @@ import kotlinx.serialization.json.JsonElement
  *     (CQ-B40/REQ-14 AC-5). Explicit `null` clears the stored cert; omitted leaves it. -- NULL IS
  *     NOT ABSENT (§27.4 rule 5): `JsonNullable.Absent` (the default) is not sent and was not
  *     received, `JsonNullable.Null` is an explicit `null`, `JsonNullable.Value(x)` carries x.
+ * @property managesAccounts The provider manages its accounts; see the create request. Omitted
+ *     leaves it.
  * @property metadataUrl OIDC discovery or SAML metadata URL. Explicit `null` clears it;
  *     omitted leaves it. -- NULL IS NOT ABSENT (§27.4 rule 5): `JsonNullable.Absent` (the default)
  *     is not sent and was not received, `JsonNullable.Null` is an explicit `null`,
@@ -90,6 +92,7 @@ data class UpdateFederationConfigRequest(
     @SerialName("enabled") val enabled: Boolean? = null,
     @SerialName("idp_metadata_signing_cert_pem") val idpMetadataSigningCertPem: JsonNullable<String> = JsonNullable.Absent,
     @SerialName("idp_signing_cert_pem") val idpSigningCertPem: JsonNullable<String> = JsonNullable.Absent,
+    @SerialName("manages_accounts") val managesAccounts: Boolean? = null,
     @SerialName("metadata_url") val metadataUrl: JsonNullable<String> = JsonNullable.Absent,
     @SerialName("native_login") val nativeLogin: NativeLoginTrustRequest? = null,
     @SerialName("provider") val provider: String? = null,

@@ -32,11 +32,11 @@ import kotlinx.serialization.Serializable
  * need one, and no way to accidentally send a field you did not name.
  *
  * @property allowHttp Permit an `http://` `client_id` and an `http://` fetch. **Development
- *     only, and it does more than its name says.** AXIAM's shared SSRF guard couples the scheme
- *     rule to the address rule — the same seam that lets an integration test point a fetch at a
- *     loopback mock server — so a tenant that allows `http` also allows the first hop to resolve
- *     to a private address. Redirect hops are validated strictly whatever this says, and a public
- *     deployment that sets it has removed the control that makes `169.254.169.254` unreachable.
+ *     only**, and without effect unless the server also sets `AXIAM__OAUTH2__CIMD_ALLOW_HTTP=true`
+ *     (off by default). Where both are on it does more than its name says. AXIAM's shared SSRF
+ *     guard couples the scheme rule to the address rule, so the first hop may also resolve to a
+ *     private or loopback address. Cloud metadata endpoints (`169.254.169.254` among them) stay
+ *     refused, and redirect hops are validated strictly whatever this says.
  * @property confidentialOnly Refuse a document whose `token_endpoint_auth_method` is `none`.
  *     Off by default, because `none` is what every MCP desktop client is. A tenant that turns it
  *     on accepts only `private_key_jwt` documents, which is the posture for a deployment whose

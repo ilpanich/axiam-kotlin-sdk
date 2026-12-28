@@ -112,6 +112,10 @@ class UsersApi internal constructor(
      * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
      * that look idempotent.
      *
+     * `409` for `status` `Active` or `PendingVerification` on an account with an open account-lock
+     * report (resolve it with `resolveLockReport`), and for any status write on a `Deleted` or
+     * `Anonymized` account.
+     *
      * @param userId the user id to address
      * @param body the request body
      * @return the server response
@@ -254,15 +258,19 @@ class UsersApi internal constructor(
 
     /**
      * Resets a locked user account: clears `locked_until`, resets `failed_login_attempts` to 0,
-     * and sets status back to `Active`. Refused (`409`) while the account has an open account-lock
-     * report (O-7b, D-a): that lock is lifted only by the report's own unlock. Refused (`409`) for
-     * a deleted or anonymized account too (SB-14, audit lead N12): the repository refuses to write
-     * a status over a tombstone.
+     * and sets status back to `Active`. A locked directory account that its directory has disabled
+     * or no longer has becomes `Inactive` instead; the response carries the status. Refused
+     * (`409`) while the account has an open account-lock report (O-7b, D-a): that lock is lifted
+     * only by the report's own unlock. Refused (`409`) for a deleted or anonymized account too
+     * (SB-14, audit lead N12): the repository refuses to write a status over a tombstone.
      *
      * Issues `POST /api/v1/users/{user_id}/unlock`.
      *
      * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
      * that look idempotent.
+     *
+     * Do not take `Active` for granted after it: a directory account can come back `Inactive`
+     * (§27.17 (r)).
      *
      * @param userId the user id to address
      * @return the server response
@@ -382,8 +390,12 @@ class UsersApi internal constructor(
      * `new_email` (`reject_report`), and no other. In order: the lock's credential wipe is
      * completed (every TOTP secret and WebAuthn credential, every session and refresh token); the
      * account is put on the chosen address, marked verified, its password replaced by an unusable
-     * one, and a `Locked` account made `Active`; the report is resolved LAST (L3), so an unlock
-     * that fails part-way leaves it open and can simply be retried; then the reset mail is sent.
+     * one, and a `Locked` account returned to the status it had before the report: `Inactive` or
+     * `Locked` stay so, any other status and one that was not recorded become `Active`. An account
+     * whose erasure is pending stays `Inactive`, and cancelling the erasure restores that status.
+     * An account that had no password of its own still has none. The report is resolved LAST (L3),
+     * so an unlock that fails part-way leaves it open and can simply be retried; then the reset
+     * mail is sent.
      *
      * Issues `POST /api/v1/account-lock-reports/{report_id}/unlock`.
      *
@@ -410,7 +422,8 @@ class UsersApi internal constructor(
      * Mail a user a single-use, seven-day invitation to link one provider to their own account.
      * Permission `users:update`, in the acting tenant. The invitation grants nothing: the user
      * signs in, confirms their password and completes the provider flow themselves. No subject is
-     * ever entered here.
+     * ever entered here. For an account that is managed by its provider this is the only way to a
+     * further one.
      *
      * Issues `POST /api/v1/users/{user_id}/federation-link-invitations`.
      *

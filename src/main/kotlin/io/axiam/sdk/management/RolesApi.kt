@@ -146,8 +146,8 @@ class RolesApi internal constructor(
      * Lists this role's user assignments (the inverse of `GET /users/{user_id}/roles`). Used by
      * the role detail page's members panel. Directly-assigned users only — a user who reaches this
      * role through a group is not a member of it and has no grant here to revoke. `resource_id`
-     * says whether the grant is global or applies only under one resource; `has_role` is
-     * `UNIQUE(in, out)`, so each user appears at most once.
+     * says whether the grant is global or applies only under one resource. A user who holds the
+     * role on several resources appears once per assignment.
      *
      * Issues `GET /api/v1/roles/{role_id}/users`.
      *
@@ -176,6 +176,7 @@ class RolesApi internal constructor(
      */
     suspend fun assignToUser(roleId: UUID, body: AssignRoleToUserRequest) {
         val path = "/api/v1/roles/${roleId}/users"
+        ManagementChecks.tenantScopeNotEmpty("roles.assign_to_user", body)
         val payload = ManagementSupport.encodeBody("roles.assign_to_user", AssignRoleToUserRequest.serializer(), body)
         transport.send(
             operation = "roles.assign_to_user",
@@ -237,6 +238,7 @@ class RolesApi internal constructor(
      */
     suspend fun assignToGroup(roleId: UUID, body: AssignRoleToGroupRequest) {
         val path = "/api/v1/roles/${roleId}/groups"
+        ManagementChecks.tenantScopeNotEmpty("roles.assign_to_group", body)
         val payload = ManagementSupport.encodeBody("roles.assign_to_group", AssignRoleToGroupRequest.serializer(), body)
         transport.send(
             operation = "roles.assign_to_group",
@@ -351,6 +353,7 @@ class RolesApi internal constructor(
      */
     suspend fun assignToServiceAccount(roleId: UUID, body: AssignRoleToServiceAccountRequest) {
         val path = "/api/v1/roles/${roleId}/service-accounts"
+        ManagementChecks.tenantScopeNotEmpty("roles.assign_to_service_account", body)
         val payload = ManagementSupport.encodeBody("roles.assign_to_service_account", AssignRoleToServiceAccountRequest.serializer(), body)
         transport.send(
             operation = "roles.assign_to_service_account",

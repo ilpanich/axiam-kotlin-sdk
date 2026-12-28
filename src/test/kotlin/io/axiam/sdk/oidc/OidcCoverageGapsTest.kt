@@ -186,7 +186,7 @@ class OidcCoverageGapsTest {
     fun `a token response missing a required numeric field surfaces as NetworkError`(): Unit = runBlocking {
         val client = OidcTestKit.clientFor(server)
         client.oidcDiscover()
-        dispatcher.onJson("/oauth2/token", 200, """{"access_token": "a", "token_type": "Bearer"}""")
+        dispatcher.onJson("/oauth2/token", 200, """{"access_token": "a", "token_type": "Bearer", "id_token": "x"}""")
         assertThrows(NetworkError::class.java) {
             runBlocking {
                 client.oidcExchange(

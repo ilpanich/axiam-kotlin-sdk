@@ -774,6 +774,10 @@ data class DeviceLoginParams(
  *   pair when they disagree
  * @property tenantId tenant UUID for the `tenant_id` query parameter
  * @property configuration a pre-fetched discovery document, or `null`
+ * @property clientIp the end user's address as your backend saw it: one IPv4 or IPv6 address,
+ *   without a port (§15.2 rule 11, contract 1.75). Sent as `axiam_client_ip`, exactly as given;
+ *   the SDK never takes it from a request header. The server records it, marked as unverified, and
+ *   decides nothing on it. A malformed one is `invalid_request`; AXIAM before 1.8.0 ignores it
  */
 data class TokenExchangeParams(
     val subjectToken: Sensitive<String>,
@@ -784,7 +788,38 @@ data class TokenExchangeParams(
     val resource: String? = null,
     val tenantId: String? = null,
     val configuration: OidcConfiguration? = null,
-)
+    val clientIp: String? = null,
+) {
+    /** The constructor of 1.7.1, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    constructor(
+        subjectToken: Sensitive<String>,
+        subjectTokenType: String,
+        actorToken: Sensitive<String>? = null,
+        scopes: List<String>? = null,
+        audience: String? = null,
+        resource: String? = null,
+        tenantId: String? = null,
+        configuration: OidcConfiguration? = null,
+    ) : this(
+        subjectToken, subjectTokenType, actorToken, scopes, audience, resource, tenantId, configuration, null,
+    )
+
+    /** The `copy` of 1.7.1, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        subjectToken: Sensitive<String> = this.subjectToken,
+        subjectTokenType: String = this.subjectTokenType,
+        actorToken: Sensitive<String>? = this.actorToken,
+        scopes: List<String>? = this.scopes,
+        audience: String? = this.audience,
+        resource: String? = this.resource,
+        tenantId: String? = this.tenantId,
+        configuration: OidcConfiguration? = this.configuration,
+    ): TokenExchangeParams = TokenExchangeParams(
+        subjectToken, subjectTokenType, actorToken, scopes, audience, resource, tenantId, configuration, clientIp,
+    )
+}
 
 /**
  * The result of an exchange (wire schema `TokenExchangeResponse`, §15.1).

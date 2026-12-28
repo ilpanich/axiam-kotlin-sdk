@@ -12,18 +12,26 @@ import kotlinx.serialization.json.JsonElement
  * provider needs to see exactly what it trusts.
  *
  * @property acceptedAudiences the server's accepted_audiences field
+ * @property allowedClientIds Empty: any client registered for the exchange grant. A server
+ *     that omits this (older than 1.8.0) means `emptyList()`, which is this property's default
+ *     rather than a decode failure on the whole response (CONTRACT §27.17 (p)).
  * @property enabled the server's enabled field
  * @property maxLifetimeSecs the server's max_lifetime_secs field
  * @property maxTokenAgeSecs the server's max_token_age_secs field
  * @property scopeMap the server's scope_map field
+ * @property singleUse the server's single_use field A server that omits this (older than
+ *     1.8.0) means `false`, which is this property's default rather than a decode failure on the
+ *     whole response (CONTRACT §27.17 (p)).
  * @property subjectMapping the server's subject_mapping field
  */
 @Serializable
 data class TokenExchangeTrustResponse(
     @SerialName("accepted_audiences") val acceptedAudiences: List<String>,
+    @SerialName("allowed_client_ids") val allowedClientIds: List<String> = emptyList(),
     @SerialName("enabled") val enabled: Boolean,
     @SerialName("max_lifetime_secs") val maxLifetimeSecs: Long? = null,
     @SerialName("max_token_age_secs") val maxTokenAgeSecs: Long,
     @SerialName("scope_map") val scopeMap: JsonElement,
+    @SerialName("single_use") val singleUse: Boolean = false,
     @SerialName("subject_mapping") val subjectMapping: String,
 )

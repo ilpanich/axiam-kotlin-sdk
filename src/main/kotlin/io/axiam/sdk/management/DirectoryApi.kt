@@ -71,7 +71,9 @@ class DirectoryApi internal constructor(
      * stored secret. Every other optional member left out is **reset to its default**. An enabled
      * directory and an effective `opaque_mode = required` never coexist (`409`); without the
      * deployment's directory key a write carrying a secret is `503`. `DirectoryConfig.toInput()`
-     * turns a read into the body (without the secret).
+     * turns a read into the body (without the secret). Map `external_id` only to a directory
+     * attribute that users cannot write themselves: it decides which account an entry is (§30.3
+     * rule 11). The server answers `400` for the commonly writable ones.
      *
      * @param body the request body
      * @return the server response
@@ -103,7 +105,10 @@ class DirectoryApi internal constructor(
      * and changes nothing; the SDK holds no copy of the secret to re-send. A member left at its
      * default (`null`, or `JsonNullable.Absent`) is not sent and stays as stored; `groupBaseDn =
      * JsonNullable.Null` / `groupFilter = JsonNullable.Null` send `null` and clear the value. An
-     * enabled directory and an effective `opaque_mode = required` never coexist (`409`).
+     * enabled directory and an effective `opaque_mode = required` never coexist (`409`). Map
+     * `external_id` only to a directory attribute that users cannot write themselves: it decides
+     * which account an entry is (§30.3 rule 11). The server answers `400` for the commonly
+     * writable ones.
      *
      * @param body the request body
      * @return the server response

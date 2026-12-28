@@ -83,7 +83,7 @@ class AuthFlowTest {
     @Test
     fun `logout posts the session id and clears state`() = runBlocking {
         server.enqueue(TestSupport.loginOkResponse())
-        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        server.enqueue(MockResponse().setResponseCode(204))
         TestSupport.clientFor(server).use { client ->
             client.login("alice@example.com", "pw")
             server.takeRequest() // login

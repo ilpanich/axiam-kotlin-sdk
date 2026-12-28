@@ -45,7 +45,7 @@ class Tls13MinimumTest {
             .build()
         val base = okhttp3.OkHttpClient.Builder().connectionSpecs(listOf(tls12Only)).build()
         LocalTlsServer(TLS_1_2).use { server ->
-            AxiamClient.builder(server.url, TestSupport.TENANT_ID).customCa(server.caPem).httpClient(base).build()
+            AxiamClient.builder(server.url, TestSupport.TENANT_ID).acceptAnyTenantAudience().customCa(server.caPem).httpClient(base).build()
                 .use { c ->
                     assertEquals(listOf(AxiamClient.TLS_1_3_ONLY), c.okHttpClient().connectionSpecs)
                     assertThrows(IOException::class.java) { restGet(c, server.url) }
@@ -99,7 +99,7 @@ class Tls13MinimumTest {
     // ---- Helpers ------------------------------------------------------------------------------
 
     private fun client(server: LocalTlsServer): AxiamClient =
-        AxiamClient.builder(server.url, TestSupport.TENANT_ID).customCa(server.caPem).build()
+        AxiamClient.builder(server.url, TestSupport.TENANT_ID).acceptAnyTenantAudience().customCa(server.caPem).build()
 
     private fun restGet(client: AxiamClient, url: String): String =
         client.okHttpClient().newCall(Request.Builder().url(url).build()).execute().use { it.body.string() }

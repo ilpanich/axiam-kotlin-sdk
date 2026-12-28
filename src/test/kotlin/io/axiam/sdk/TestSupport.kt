@@ -15,6 +15,8 @@ object TestSupport {
     fun clientFor(server: MockWebServer, orgId: UUID? = ORG_ID): AxiamClient =
         AxiamClient.builder(server.url("/").toString(), TENANT_ID)
             .apply { if (orgId != null) orgId(orgId) }
+            // These fixtures' tokens carry no `aud`; guard tests that need one build their own client.
+            .acceptAnyTenantAudience()
             .build()
 
     /**

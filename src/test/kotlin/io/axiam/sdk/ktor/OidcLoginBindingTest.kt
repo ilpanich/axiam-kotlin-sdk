@@ -40,6 +40,9 @@ class OidcLoginBindingTest {
     private lateinit var signingKey: com.nimbusds.jose.jwk.OctetKeyPair
     private lateinit var dispatcher: OidcTestKit.RoutingDispatcher
     private val tokenRequests = AtomicInteger()
+
+    /** The nonce the last login put in its authorization URL; the exchange's ID token carries it. */
+    @Volatile private var issuedNonce = "n"
     private val onSuccessCalls = AtomicInteger()
 
     private val httpsRedirect = "https://app.example.com/callback"
@@ -54,7 +57,16 @@ class OidcLoginBindingTest {
         dispatcher.on("/oauth2/token") {
             tokenRequests.incrementAndGet()
             MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json")
-                .setBody(OidcTestKit.tokenResponseJson(accessToken = "acc"))
+                .setBody(
+                    OidcTestKit.tokenResponseJson(
+                        accessToken = "acc",
+                        idToken = OidcTestKit.signIdToken(
+                            signingKey,
+                            issuer = server.url("/").toString().trimEnd('/'),
+                            nonce = issuedNonce,
+                        ),
+                    ),
+                )
         }
         server.dispatcher = dispatcher
         server.start()
@@ -96,6 +108,7 @@ class OidcLoginBindingTest {
         val response = noRedirects(client).get("/login$query")
         assertEquals(HttpStatusCode.Found, response.status)
         val state = Regex("state=([^&]+)").find(response.headers[HttpHeaders.Location]!!)!!.groupValues[1]
+        issuedNonce = Regex("nonce=([^&]+)").find(response.headers[HttpHeaders.Location]!!)!!.groupValues[1]
         val setCookies = response.headers.getAll(HttpHeaders.SetCookie) ?: emptyList()
         val bind = setCookies.firstOrNull { it.startsWith("$hostCookie=") || it.startsWith("$loopbackCookie=") }
         val name = bind?.substringBefore("=")

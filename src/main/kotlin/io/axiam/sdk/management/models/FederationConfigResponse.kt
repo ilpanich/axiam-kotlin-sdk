@@ -40,6 +40,10 @@ import kotlinx.serialization.json.JsonElement
  * @property id the server's id field
  * @property idpMetadataSigningCertPem SAML only: the certificate the IdP's metadata must be
  *     signed with (#530); `null` when the metadata is not signature-checked.
+ * @property managesAccounts Whether the provider manages its accounts: the people linked to it
+ *     change none of their provider links themselves (default `false`). A server that omits this
+ *     (older than 1.8.0) means `false`, which is this property's default rather than a decode
+ *     failure on the whole response (CONTRACT §27.17 (p)).
  * @property metadataUrl the server's metadata_url field
  * @property mintsClientSecret Whether AXIAM mints this provider's client secret itself, per
  *     exchange, rather than sending a stored one. True only for an Apple config with both
@@ -78,6 +82,7 @@ data class FederationConfigResponse(
     @SerialName("has_bundled_mark") val hasBundledMark: Boolean,
     @SerialName("id") val id: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("idp_metadata_signing_cert_pem") val idpMetadataSigningCertPem: String? = null,
+    @SerialName("manages_accounts") val managesAccounts: Boolean = false,
     @SerialName("metadata_url") val metadataUrl: String? = null,
     @SerialName("mints_client_secret") val mintsClientSecret: Boolean,
     @SerialName("native_login") val nativeLogin: NativeLoginTrustResponse,

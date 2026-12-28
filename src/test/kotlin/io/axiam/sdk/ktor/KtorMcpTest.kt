@@ -255,6 +255,23 @@ class KtorMcpTest {
         }
     }
 
+    /** §28.5 rule 3: one metadata URL announces one resource, so a second audience is a mistake. */
+    @Test
+    fun `resourceMetadataUrl with several distinct audiences fails at construction, a repeated one does not`() {
+        fun start(vararg audiences: String) = testApplication {
+            val axiam = AxiamClient.builder(backend.url("/").toString(), TestSupport.TENANT_ID)
+                .expectedAudiences(*audiences)
+                .build()
+            application {
+                install(AxiamAuthentication) { client = axiam; resourceMetadataUrl = metadataUrl }
+                routing { get("/ping") { call.respondText("pong") } }
+            }
+            assertEquals(HttpStatusCode.OK, client.get("/ping").status)
+        }
+        assertThrows(ValidationError::class.java) { start(resource, "https://other.example") }
+        start(resource, resource)
+    }
+
     // -----------------------------------------------------------------
     // The regression that matters more than all five
     // -----------------------------------------------------------------

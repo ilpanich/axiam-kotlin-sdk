@@ -53,6 +53,9 @@ import kotlin.math.abs
  */
 object DpopVerifier {
 
+    // The window's end is inclusive and judged by the request's clock: the entry outlasts it.
+    private val REPLAY_MARGIN: Duration = Duration.ofSeconds(5)
+
     /**
      * §21.7.2 check 7 — the `iat` acceptance window, applied in **both**
      * directions. RFC 9449 recommends a small window without fixing a number;
@@ -61,6 +64,8 @@ object DpopVerifier {
      * revisits.
      */
     val IAT_LEEWAY: Duration = Duration.ofSeconds(60)
+
+    private val LONGEST_LEEWAY: Duration = Duration.ofDays(36_500)
 
     /**
      * RFC 9449 §4.3 — private key material that must never appear in a proof's
@@ -143,6 +148,8 @@ object DpopVerifier {
      * @throws AuthError on any failing check.
      */
     fun verifyProof(proof: String, request: DpopRequest, jtiStore: JtiStore): String {
+        // A configuration error: such a window accepts any iat and cannot be added to an instant.
+        require(request.leeway <= LONGEST_LEEWAY) { "leeway is too long: at most ${LONGEST_LEEWAY.toDays()} days" }
         if (proof.isEmpty()) throw AuthError("DPoP proof is missing or empty")
         // RFC 9449 §4.2 makes exactly one proof the rule. Rejecting beats
         // picking the first, which is how a verifier and a downstream parser
@@ -213,7 +220,10 @@ object DpopVerifier {
         // is as suspect as a stale one: it is how a one-sided skew allowance
         // becomes a long-lived proof.
         val iatNum = claims["iat"] as? Number ?: throw AuthError("DPoP proof iat must be a number")
-        val iat = Instant.ofEpochSecond(iatNum.toLong())
+        if (!TimeClaims.isNumericDate(iatNum)) {
+            throw AuthError("DPoP proof iat is out of range")
+        }
+        val iat = Instant.ofEpochSecond(TimeClaims.roundUp(iatNum))
         val now = request.now ?: Instant.now()
         if (abs(Duration.between(iat, now).seconds) > request.leeway.seconds) {
             throw AuthError("DPoP proof iat is outside the ${request.leeway.seconds}s freshness window")
@@ -248,7 +258,7 @@ object DpopVerifier {
         // never going to verify.
         val jti = claims["jti"] as? String
         if (jti.isNullOrEmpty()) throw AuthError("DPoP proof is missing a non-empty jti")
-        if (!jtiStore.claim(jti, iat.plus(request.leeway))) {
+        if (!jtiStore.claim(jti, iat.plus(request.leeway).plus(REPLAY_MARGIN))) {
             throw AuthError("DPoP proof jti has already been used (replay)")
         }
 

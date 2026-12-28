@@ -26,6 +26,10 @@ public data class OpaqueEnrollment(
     val opaqueSession: String,
     val registrationRecord: String,
 ) {
+    /** This enrolment as the type the management requests carry, such as `CreateUserRequest.opaque`. */
+    public fun toManagementModel(): io.axiam.sdk.management.models.OpaqueEnrollment =
+        io.axiam.sdk.management.models.OpaqueEnrollment(opaqueSession, registrationRecord)
+
     /** Renders this enrolment as the JSON object the password-setting endpoints accept. */
     public fun toJson(): JsonObject = buildJsonObject {
         put("opaque_session", opaqueSession)

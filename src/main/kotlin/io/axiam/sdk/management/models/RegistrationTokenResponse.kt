@@ -19,6 +19,9 @@ import kotlinx.serialization.Serializable
  * @property expiresAt When it stops being usable.
  * @property id Row identity.
  * @property name The operator-facing label.
+ * @property revokedAt When it was revoked before it was used; `null` if it was not. Its
+ *     `expires_at` is the same moment then, so the next cleanup run removes it from the list, as
+ *     it does an expired token.
  * @property tenantId The tenant a registration on this token lands in.
  * @property usedAt When it was spent, if it was.
  * @property usedByClientId Reserved; always absent in this build. See
@@ -32,6 +35,7 @@ data class RegistrationTokenResponse(
     @SerialName("expires_at") val expiresAt: @Serializable(with = InstantSerializer::class) Instant,
     @SerialName("id") val id: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("name") val name: String,
+    @SerialName("revoked_at") val revokedAt: @Serializable(with = InstantSerializer::class) Instant? = null,
     @SerialName("tenant_id") val tenantId: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("used_at") val usedAt: @Serializable(with = InstantSerializer::class) Instant? = null,
     @SerialName("used_by_client_id") val usedByClientId: String? = null,

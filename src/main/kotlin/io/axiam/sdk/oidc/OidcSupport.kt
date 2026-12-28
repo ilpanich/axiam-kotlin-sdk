@@ -1,5 +1,7 @@
 package io.axiam.sdk.oidc
 
+import io.axiam.sdk.internal.withTotalDeadline
+import io.axiam.sdk.internal.SignIn
 import io.axiam.sdk.Sensitive
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.AxiamException
@@ -117,6 +119,8 @@ internal class OidcSupport(
     private val telemetry: io.axiam.sdk.internal.TelemetryDispatcher = io.axiam.sdk.internal.TelemetryDispatcher(),
     /** §16 jitter draw for `cibaPoll`, injectable for tests. */
     private val jitter: () -> Double = { kotlin.random.Random.Default.nextDouble() },
+    // Throws once the client has been closed: a polling loop stops with it.
+    private val ensureOpen: () -> Unit = {},
 ) {
     private val discoveryTtlMs: Long = discoveryTtlMs.coerceAtLeast(MIN_DISCOVERY_TTL_MS)
     private val clockSkewSec: Int = OidcIdToken.resolveClockSkewSec(clockSkewSecInput)
@@ -537,6 +541,7 @@ internal class OidcSupport(
             "client_secret" to oidcClientSecret?.expose(),
         )
         val json = postToken(configuration, form, params.tenantId)
+        requireIdToken(json, params.nonce)
         val expectations = OidcIdToken.Expectations(
             issuer = configuration.issuer,
             clientId = clientId,
@@ -792,7 +797,7 @@ internal class OidcSupport(
             preferredEndpoint(configuration, { it.introspection_endpoint }, configuration.introspection_endpoint)!!,
             params.tenantId,
         )
-        val json = postOAuth2Form(url, form, "introspect request failed")
+        val json = postOAuth2Form(url, form, "introspect request failed", read = true)
         return IntrospectionResult(
             active = json["active"]?.jsonPrimitive?.boolean ?: false,
             sub = json.strOrNull("sub"),
@@ -814,23 +819,25 @@ internal class OidcSupport(
      * Only a `401` (client authentication failed) is mapped to
      * [OAuthProtocolError]; a `5xx` stays a [NetworkError] — returning `Unit`
      * does not make a server error "success" (CONTRACT.md §12 port addendum
-     * item 20).
+     * item 20). A confidential client sends its secret; a public client, one
+     * built without a secret, sends `client_id` alone. `introspect` still needs
+     * a secret.
      */
     suspend fun revoke(params: RevokeParams) {
         val configuration = params.configuration ?: oidcDiscover()
         val clientId = requireClientId()
-        val secret = requireClientSecret("revoke")
         val form = buildForm(
             "token" to params.token.expose(),
             "client_id" to clientId,
-            "client_secret" to secret,
+            // a public client sends client_id alone
+            "client_secret" to oidcClientSecret?.expose(),
             "token_type_hint" to params.tokenTypeHint,
         )
         val url = endpointUrl(
             preferredEndpoint(configuration, { it.revocation_endpoint }, configuration.revocation_endpoint)!!,
             params.tenantId,
         )
-        val request = Request.Builder().url(url).post(form).build()
+        val request = Request.Builder().url(url).post(OneShotBody(form)).build()
         val response = executeOAuth2Post(request)
         response.use {
             if (!it.isSuccessful) throw mapOAuth2ErrorResponse(it, "revoke request failed")
@@ -933,17 +940,20 @@ internal class OidcSupport(
             put("state", params.state)
             put("code", params.code)
         }
-        val response = postJsonAbsolute(baseUrl + SSO_CALLBACK_PATH, body)
+        // The response replaces the session only once it has been read in full (§9 rule 8).
+        val signIn = session.beginSignIn()
+        val response = postJsonAbsolute(baseUrl + SSO_CALLBACK_PATH, body, signIn)
         response.use {
             if (it.code != 200) throw ErrorMapper.fromHttpStatus(it.code, "ssoComplete request failed", it)
-            onSessionEstablishedWithUnknownScope()
             val json = parseJsonObject(it)
-            return SsoCompleteResult(
+            val result = SsoCompleteResult(
                 userId = json.str("user_id"),
                 sessionId = json.str("session_id"),
                 expiresIn = json.long("expires_in"),
                 redirectUri = json.str("redirect_uri"),
             )
+            session.adopt(signIn) { onSessionEstablishedWithUnknownScope() }
+            return result
         }
     }
 
@@ -1101,17 +1111,20 @@ internal class OidcSupport(
         body: JsonObject,
         operation: String,
     ): SsoCompleteResult {
-        val response = postJsonAbsolute(baseUrl + path, body)
+        // The response replaces the session only once it has been read in full (§9 rule 8).
+        val signIn = session.beginSignIn()
+        val response = postJsonAbsolute(baseUrl + path, body, signIn)
         response.use {
             if (it.code != 200) throw ErrorMapper.fromHttpStatus(it.code, "$operation request failed", it)
-            onSessionEstablishedWithUnknownScope()
             val json = parseJsonObject(it)
-            return SsoCompleteResult(
+            val result = SsoCompleteResult(
                 userId = json.str("user_id"),
                 sessionId = json.str("session_id"),
                 expiresIn = json.long("expires_in"),
                 redirectUri = json.str("redirect_uri"),
             )
+            session.adopt(signIn) { onSessionEstablishedWithUnknownScope() }
+            return result
         }
     }
 
@@ -1215,7 +1228,18 @@ internal class OidcSupport(
      * above. A client registered for mTLS-bound tokens works: the certificate
      * accompanies each poll.
      */
-    suspend fun devicePoll(params: DevicePollParams): OidcTokenSet = devicePoll(params, null, null)
+    suspend fun devicePoll(params: DevicePollParams): OidcTokenSet =
+        devicePoll(params, null, null, session.sessionGeneration())
+
+    /**
+     * A device or CIBA poll belongs to the session in effect when it started, or to "no
+     * session": a sign-in, logout or close since then abandons it, and nothing more is sent.
+     */
+    private fun requirePollSession(askedUnder: Long) {
+        if (session.sessionGeneration() != askedUnder) {
+            throw AuthError("the session changed (login, logout or close) while polling; the poll is abandoned")
+        }
+    }
 
     /**
      * [devicePoll] inside `deviceLogin`'s loop (C164-36): a §16 retry whose wait would end at or
@@ -1227,6 +1251,7 @@ internal class OidcSupport(
         params: DevicePollParams,
         deadline: java.time.Instant?,
         clock: CibaClock?,
+        askedUnder: Long,
     ): OidcTokenSet {
         val configuration = params.configuration ?: oidcDiscover()
         val clientId = requireClientId()
@@ -1253,9 +1278,12 @@ internal class OidcSupport(
             // The in-poll waits sleep on the injected clock inside the loop (C164-48).
             sleep = { wait -> if (clock != null) clock.sleep(java.time.Duration.ofMillis(wait.inWholeMilliseconds)) else delay(wait) },
         ) { _ ->
+            ensureOpen()
+            requirePollSession(askedUnder)
             trace.lastStatus = null
             postToken(configuration, form, params.tenantId, withoutSession = true, devicePoll = true, trace = trace)
         }
+        requirePollSession(askedUnder)
         // No nonce: the device grant has no authorization request to carry one.
         val expectations = OidcIdToken.Expectations(
             issuer = configuration.issuer,
@@ -1295,6 +1323,7 @@ internal class OidcSupport(
      * cancels the login promptly rather than after the current interval.
      */
     suspend fun deviceLogin(params: DeviceLoginParams): OidcTokenSet {
+        val askedUnder = session.sessionGeneration()
         val configuration = params.configuration ?: oidcDiscover()
         val authorization = deviceAuthorize(
             DeviceAuthorizeParams(
@@ -1336,6 +1365,8 @@ internal class OidcSupport(
                 )
             }
             clock.sleep(java.time.Duration.ofSeconds(waitSeconds))
+            ensureOpen()
+            requirePollSession(askedUnder)
 
             try {
                 return devicePoll(
@@ -1346,6 +1377,7 @@ internal class OidcSupport(
                     ),
                     deadline,
                     clock,
+                    askedUnder,
                 )
             } catch (e: OAuthProtocolError) {
                 when (e.error) {
@@ -1490,6 +1522,7 @@ internal class OidcSupport(
         trace: PollTrace,
         deadline: java.time.Instant? = null,
         clock: CibaClock? = null,
+        askedUnder: Long = session.sessionGeneration(),
     ): OidcTokenSet {
         val (clientId, secret) = cibaClientAuth("cibaPoll")
         val configuration = params.configuration ?: oidcDiscover()
@@ -1520,6 +1553,8 @@ internal class OidcSupport(
             // NetworkError whatever its body (below).
             retryable = { trace.lastStatus.let { it == null || io.axiam.sdk.internal.Retry.isRetryableStatus(it) } },
         ) { _ ->
+            ensureOpen()
+            requirePollSession(askedUnder)
             trace.lastStatus = null
             val request = Request.Builder().url(url).post(form).build()
             val response = executeOAuth2Post(request, trace)
@@ -1542,6 +1577,7 @@ internal class OidcSupport(
                 parseJsonObject(it)
             }
         }
+        requirePollSession(askedUnder)
         // No nonce: a CIBA request carries none.
         val expectations = OidcIdToken.Expectations(
             issuer = configuration.issuer,
@@ -1555,6 +1591,7 @@ internal class OidcSupport(
 
     /** See [io.axiam.sdk.AxiamClient.cibaAwait]. */
     suspend fun cibaAwait(initiated: CibaInitiateResponse, params: CibaAwaitParams): OidcTokenSet {
+        val askedUnder = session.sessionGeneration()
         val clock = params.clock
         val configuration = params.configuration ?: oidcDiscover()
         val deadline = initiated.receivedAt.plusSeconds(initiated.expiresIn)
@@ -1572,6 +1609,8 @@ internal class OidcSupport(
                 )
             }
             clock.sleep(wait)
+            ensureOpen()
+            requirePollSession(askedUnder)
             val trace = PollTrace()
             try {
                 return cibaPollTracked(
@@ -1579,6 +1618,7 @@ internal class OidcSupport(
                     trace,
                     deadline,
                     clock,
+                    askedUnder,
                 )
             } catch (e: OAuthProtocolError) {
                 when (e.error) {
@@ -1652,6 +1692,7 @@ internal class OidcSupport(
             "scope" to params.scopes?.takeIf { it.isNotEmpty() }?.joinToString(" "),
             "audience" to params.audience,
             "resource" to params.resource,
+            "axiam_client_ip" to params.clientIp,
             "client_id" to requireClientId(),
             "client_secret" to requireClientSecret("tokenExchange"),
         )
@@ -1800,7 +1841,7 @@ internal class OidcSupport(
         )
         // One POST, no retry wrapper. See the rule-6 note above — this is the
         // §16 exception, and it is load-bearing rather than stylistic.
-        val request = Request.Builder().url(url).post(form).build()
+        val request = Request.Builder().url(url).post(OneShotBody(form)).build()
         val response = executeOAuth2Post(request)
         response.use {
             if (!it.isSuccessful) throw mapUmaGrantError(it, "uma ticket exchange request failed")
@@ -1936,7 +1977,10 @@ internal class OidcSupport(
         val request = Request.Builder()
             .url(baseUrl + path)
             .header("Authorization", "Bearer ${pat.expose()}")
-            .method(method, payload)
+            .method(
+                method,
+                if (method == "GET") payload else OneShotBody(payload ?: ByteArray(0).toRequestBody(null)),
+            )
             .build()
         return executeRequest(request)
     }
@@ -2040,7 +2084,12 @@ internal class OidcSupport(
             )
         }
 
-        val sid = claims.getClaim("sid") as? String
+        // §12.7.3 rule 5: a sid, where present, is a non-empty string too (the verifier has
+        // checked sub). One good claim does not excuse the other.
+        val sid = (claims.getClaim("sid") as? String)?.takeIf { it.isNotEmpty() }
+        if (sid == null && "sid" in claims.claims) {
+            throw AuthError("logout token sid is not a non-empty string")
+        }
         val sub = claims.subject
         if (sid == null && sub == null) {
             throw AuthError("logout token names neither sid nor sub, so it identifies no session")
@@ -2050,6 +2099,10 @@ internal class OidcSupport(
         val skew = clockSkewSec?.toLong() ?: 0L
         val exp = claims.expirationTime?.time?.div(1000L)
         val iat = claims.issueTime?.time?.div(1000L)
+        val nbf = claims.notBeforeTime?.time?.div(1000L)
+        if (nbf != null && nbf - minOf(skew, 60L) > nowSec) {
+            throw AuthError("logout token is not yet valid (nbf)")
+        }
         if (exp == null || exp + skew < nowSec) {
             throw AuthError("logout token has expired")
         }
@@ -2096,12 +2149,14 @@ internal class OidcSupport(
         withoutSession: Boolean = false,
         devicePoll: Boolean = false,
         trace: PollTrace? = null,
+        // A read (introspection) changes nothing: the transport may still recover it.
+        read: Boolean = false,
     ): JsonObject {
         // [withoutSession]: the §14 device operations carry the CLIENT's credential
         // and nothing else — no session bearer, no cookie (contract 1.62, §14.6).
-        // A device poll's body is one-shot: OkHttp falls back to the next address but never replays a
-        // sent request, so §16 alone counts the attempts (cap 3 in total, C164-39, C164-44).
-        val builder = Request.Builder().url(url).post(if (devicePoll) OneShotBody(form) else form)
+        // Every grant is sent once: OkHttp falls back to the next address but never replays a sent
+        // request. A device poll is retried by §16 alone (cap 3 in total, C164-39, C164-44).
+        val builder = Request.Builder().url(url).post(if (read) form else OneShotBody(form))
         if (withoutSession) builder.header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
         val request = builder.build()
         val response = executeOAuth2Post(request, trace)
@@ -2112,10 +2167,11 @@ internal class OidcSupport(
         }
     }
 
-    private suspend fun postJsonAbsolute(url: String, body: JsonObject): Response {
+    private suspend fun postJsonAbsolute(url: String, body: JsonObject, signIn: SignIn? = null): Response {
         val payload = Json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA)
-        val request = Request.Builder().url(url).post(payload).build()
-        return executeRequest(request)
+        val request = Request.Builder().url(url).post(OneShotBody(payload))
+        signIn?.let { request.tag(SignIn::class.java, it) }
+        return executeRequest(request.build())
     }
 
     /**
@@ -2172,7 +2228,9 @@ internal class OidcSupport(
         client: OkHttpClient = httpClient,
     ): Response = withContext(Dispatchers.IO) {
         try {
-            client.newCall(request).execute()
+            val call = client.newCall(request)
+            if (request.tag(SignIn::class.java) != null) call.withTotalDeadline(client)
+            call.execute()
         } catch (e: IOException) {
             throw NetworkError("request failed: ${e.message}", e)
         }
@@ -2245,6 +2303,21 @@ internal class OidcSupport(
      * refresh token from a response whose ID token was rejected (§12.4
      * rule 7).
      */
+    /**
+     * OIDC Core 3.1.3.3: a code exchange that asked for `openid` (the answer's `scope` says so, or
+     * a nonce is expected) is answered with an ID token. Without one nothing would be checked, so
+     * the other tokens are dropped.
+     */
+    private fun requireIdToken(json: JsonObject, nonce: String?) {
+        val openid = !nonce.isNullOrEmpty() || "openid" in json.strOrNull("scope").orEmpty().split(" ")
+        if (openid && json.strOrNull("id_token") == null) {
+            throw AuthError(
+                "the authorization server answered the code exchange without an id_token; its tokens are discarded",
+                "id_token_missing",
+            )
+        }
+    }
+
     private suspend fun toTokenSet(
         json: JsonObject,
         configuration: OidcConfiguration,

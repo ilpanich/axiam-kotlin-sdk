@@ -40,21 +40,25 @@ object RestAuthzExample {
             // authz call rides on (§4 cookie-jar requirement).
             client.login(email, password)
 
+            // A check names a resource by its UUID, never by a name or a path: the `id` that
+            // management().resources() returns when the resource is created or listed.
+            val documentId = env("AXIAM_RESOURCE_ID", "00000000-0000-0000-0000-000000000000")
+
             // can(action, resourceId) — browser/UI alias for checkAccess(...),
             // returning a plain boolean. Argument order is (action, resource[, scope]).
-            val allowed: Boolean = client.can("read", "documents/123")
-            println("can read documents/123: $allowed")
+            val allowed: Boolean = client.can("read", documentId)
+            println("can read $documentId: $allowed")
 
             // checkAccess(action, resourceId, scope) — single evaluated check
             // with an optional sub-resource scope.
-            val single: AccessResult = client.checkAccess("write", "documents/123", "draft")
-            println("checkAccess write documents/123 (scope=draft): allowed=${single.allowed} reason=${single.reason}")
+            val single: AccessResult = client.checkAccess("write", documentId, "draft")
+            println("checkAccess write $documentId (scope=draft): allowed=${single.allowed} reason=${single.reason}")
 
             // batchCheck(checks) — results are returned in the SAME order as input.
             val batch: List<AccessResult> = client.batchCheck(
                 listOf(
-                    AccessCheck("read", "documents/123"),
-                    AccessCheck("delete", "documents/123"),
+                    AccessCheck("read", documentId),
+                    AccessCheck("delete", documentId),
                 ),
             )
             batch.forEachIndexed { i, result ->

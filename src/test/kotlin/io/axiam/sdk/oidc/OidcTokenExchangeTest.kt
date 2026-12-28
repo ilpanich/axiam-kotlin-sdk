@@ -93,6 +93,47 @@ class OidcTokenExchangeTest {
         assertEquals(300L, result.expiresIn)
     }
 
+    /** §15.2 rule 11, contract 1.75. */
+    @Test
+    fun `clientIp is sent once and unchanged as axiam_client_ip, and not at all without it`(): Unit = runBlocking {
+        val base = TokenExchangeParams(
+            subjectToken = Sensitive.of(subjectToken),
+            subjectTokenType = OidcSupport.ACCESS_TOKEN_TYPE,
+            tenantId = tenantId,
+        )
+        // Not normalised or checked here: the server answers `invalid_request` for a bad one.
+        for (ip in listOf("2001:DB8::1", "203.0.113.7", "not an address")) {
+            mountExchange()
+            confidentialClient().tokenExchange(base.copy(clientIp = ip))
+            val fields = decodedTokenBody().split("&").filter { it.startsWith("axiam_client_ip=") }
+            assertEquals(listOf("axiam_client_ip=$ip"), fields)
+        }
+
+        mountExchange()
+        confidentialClient().tokenExchange(base)
+        assertFalse(decodedTokenBody().contains("axiam_client_ip"))
+    }
+
+    @Test
+    fun `the 1-7-1 constructor and copy of TokenExchangeParams stay for compiled callers`() {
+        val old = arrayOf(
+            Sensitive::class.java, String::class.java, Sensitive::class.java, List::class.java,
+            String::class.java, String::class.java, String::class.java, OidcConfiguration::class.java,
+        )
+        val made = TokenExchangeParams::class.java.getConstructor(*old)
+            .newInstance(Sensitive.of(subjectToken), "type", null, null, "aud", null, null, null)
+        assertEquals("aud", made.audience)
+        assertNull(made.clientIp)
+
+        val copy = TokenExchangeParams::class.java.getMethod("copy", *old)
+        val copied = copy.invoke(
+            made.copy(clientIp = "203.0.113.7"), Sensitive.of(subjectToken), "type", null, null, "b", null, null, null,
+        ) as TokenExchangeParams
+        assertEquals("b", copied.audience)
+        assertEquals("203.0.113.7", copied.clientIp)
+        assertEquals(copied, io.axiam.sdk.compiledCopy(copied, old.size))
+    }
+
     @Test
     fun `a public client fails client-side with no wire call`(): Unit = runBlocking {
         val calls = AtomicInteger(0)

@@ -43,6 +43,11 @@ import kotlinx.serialization.json.JsonElement
  *     metadata is not signature-checked.
  * @property idpSigningCertPem PEM-encoded X.509 certificate for verifying SAML assertions or
  *     OIDC signatures (CQ-B40/REQ-14 AC-5). Required for SAML configs.
+ * @property managesAccounts The provider manages its accounts: a person whose account is
+ *     linked to it adds and removes no provider link themselves (`403`, `reason_code`
+ *     `managed_by_provider`), and gets no first password by reset mail. Default `false`. For an
+ *     organization's own provider. Holds while the provider is disabled; a change is audited
+ *     (`federation.manages_accounts_changed`).
  * @property metadataUrl OIDC discovery URL or SAML metadata URL.
  * @property nativeLogin the server's native_login field
  * @property protocol Federation protocol: "OidcConnect" or "Saml".
@@ -75,6 +80,7 @@ data class CreateFederationConfigRequest(
     @SerialName("client_secret") val clientSecret: @Contextual Sensitive<String>,
     @SerialName("idp_metadata_signing_cert_pem") val idpMetadataSigningCertPem: String? = null,
     @SerialName("idp_signing_cert_pem") val idpSigningCertPem: String? = null,
+    @SerialName("manages_accounts") val managesAccounts: Boolean? = null,
     @SerialName("metadata_url") val metadataUrl: String? = null,
     @SerialName("native_login") val nativeLogin: NativeLoginTrustRequest? = null,
     @SerialName("protocol") val protocol: String,

@@ -526,4 +526,32 @@ class ManagementManifestTest : ManagementTestBase() {
         assertEquals(listOf("description"), group.last().keys())
         assertEquals(listOf("email"), user.last().keys())
     }
+
+    @Test
+    fun `two specs with one natural name are refused before any call`() {
+        val manifest = ManagementManifest(
+            roles = listOf(
+                ManagementManifest.RoleSpec("a", "Editor", "", false, emptyList()),
+                ManagementManifest.RoleSpec("b", "Editor", "", false, emptyList()),
+            ),
+            groups = listOf(
+                ManagementManifest.GroupSpec("g1", "staff", ""),
+                ManagementManifest.GroupSpec("g2", "staff", ""),
+            ),
+            users = listOf(
+                ManagementManifest.UserSpec("u1", "alice", "a@example.test", io.axiam.sdk.Sensitive.of("password-1234")),
+                ManagementManifest.UserSpec("u2", "alice", "b@example.test", io.axiam.sdk.Sensitive.of("password-1234")),
+            ),
+            serviceAccounts = listOf(
+                ManagementManifest.ServiceAccountSpec("s1", "ci"),
+                ManagementManifest.ServiceAccountSpec("s2", "ci"),
+            ),
+        )
+        val thrown = assertThrows(io.axiam.sdk.errors.ValidationError::class.java) {
+            io.axiam.sdk.management.ManifestValidation.validate(manifest)
+        }
+        for ((name, keys) in listOf("Editor" to "'a' and 'b'", "staff" to "'g1' and 'g2'", "alice" to "'u1' and 'u2'", "ci" to "'s1' and 's2'")) {
+            assertTrue(thrown.message!!.contains("'$name' is declared by keys $keys"), thrown.message)
+        }
+    }
 }

@@ -166,7 +166,8 @@ class AxiamOidcLoginTest {
         val bindCookie = bindingCookieOf(loginResponse)
 
         val configuration = axiamClient.oidcDiscover()
-        dispatcher.onJson("/oauth2/token", 200, OidcTestKit.tokenResponseJson(accessToken = "acc"))
+        val idToken = OidcTestKit.signIdToken(signingKey, issuer = configuration.issuer, nonce = extractNonce(store, state))
+        dispatcher.onJson("/oauth2/token", 200, OidcTestKit.tokenResponseJson(accessToken = "acc", idToken = idToken))
 
         val callbackResponse = this.client.config { followRedirects = false }.get("/callback?state=$state&code=auth-code") { header(HttpHeaders.Cookie, bindCookie) }
         assertEquals(HttpStatusCode.Found, callbackResponse.status)

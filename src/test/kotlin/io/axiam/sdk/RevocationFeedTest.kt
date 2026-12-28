@@ -107,7 +107,7 @@ class RevocationFeedTest {
     }
 
     private fun client(withFeed: RevocationFeed? = null): AxiamClient =
-        AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID)
+        AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID).acceptAnyTenantAudience()
             .apply { if (withFeed != null) revocationFeed(withFeed) }
             .build()
 

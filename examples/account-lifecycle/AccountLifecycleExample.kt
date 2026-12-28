@@ -35,7 +35,7 @@ object AccountLifecycleExample {
         val tenant = env("AXIAM_TENANT", "acme")
         val tenantId = UUID.fromString(env("AXIAM_TENANT_ID", "00000000-0000-0000-0000-000000000000"))
 
-        AxiamClient.builder(baseUrl, tenant).orgSlug("globex").build().use { client ->
+        AxiamClient.builder(baseUrl, tenant).orgSlug(env("AXIAM_ORG_SLUG", tenant)).build().use { client ->
             loginWithForcedEnrolment(client)
             enrolVoluntarily(client)
             verifyAnEmailAddress(client, tenantId)
