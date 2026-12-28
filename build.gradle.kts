@@ -32,7 +32,7 @@ repositories {
 // SDK is published against (the CI floor leg). Move it together with
 // kotlinFloor in gradle.properties.
 val ktorVersion = "3.3.5"
-val rabbitMqVersion = "5.38.0"
+val rabbitMqVersion = "5.39.0"
 val jnaVersion = "5.19.1"
 // OkHttp's artifacts must move in lockstep: okhttp-urlconnection,
 // mockwebserver and okhttp-tls 5.x link against okhttp 5.x internals and fail
