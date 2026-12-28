@@ -19,6 +19,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -339,7 +340,7 @@ class ManifestAdditionsTest {
                 }
                 if (tenant.refuseAssigns > 0) {
                     tenant.refuseAssigns--
-                    return json(400, "assignment refused")
+                    return json(400, "assignment refused, ${tenant.refuseAssigns} more to refuse")
                 }
                 if (tenant.assignments.any {
                         it.role == roleId && it.subject == subject &&
@@ -546,6 +547,7 @@ class ManifestAdditionsTest {
         assertEquals(ApplyReport.Status.BINDING_UPDATE_FAILED, outcome.status)
         assertTrue(outcome.message!!.contains("refused"), outcome.message!!)
         assertEquals(true, outcome.restoreSucceeded, "the previous binding is back")
+        assertNull(outcome.restoreError)
         assertFalse(report.isComplete)
         val held = tenant.assignments.single()
         assertEquals(site, held.resourceId)
@@ -565,6 +567,10 @@ class ManifestAdditionsTest {
 
         assertEquals(false, outcome.restoreSucceeded)
         assertTrue(outcome.message!!.contains("restoring it also failed"), outcome.message!!)
+        // §27.6.1: the restore's own error, as data, and not the failed assign's.
+        val restoreError = outcome.restoreError!!.message!!
+        assertTrue(restoreError.contains("0 more to refuse"), restoreError)
+        assertFalse(restoreError.contains("1 more to refuse"), restoreError)
     }
 
     // -------------------------------------------------------------------

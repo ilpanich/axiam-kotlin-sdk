@@ -972,7 +972,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
                 ApplyReport.Status.BINDING_UPDATE_FAILED,
                 message = "${e.message}${restoreError.orEmpty()}",
                 restoreSucceeded = restore.isSuccess,
-            )
+            ).also { it.restoreError = restore.exceptionOrNull() }
         }
     }
 

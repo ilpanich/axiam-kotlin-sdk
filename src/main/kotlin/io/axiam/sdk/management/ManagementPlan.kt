@@ -205,7 +205,17 @@ data class ApplyReport(val steps: List<AppliedStep>) {
         val restoreSucceeded: Boolean? = null,
         val createdServiceAccount: io.axiam.sdk.management.models.ServiceAccountCreatedResponse? = null,
         val reasonCode: String? = null,
-    )
+    ) {
+        /**
+         * The restore's own error when [restoreSucceeded] is `false` (CONTRACT.md §27.6.1),
+         * apart from [message]. `null` otherwise.
+         *
+         * Not a constructor property, so that the constructor, `copy` and `componentN` keep
+         * their signatures: it takes no part in `equals` or `toString`, and `copy` drops it.
+         */
+        var restoreError: Throwable? = null
+            internal set
+    }
 
     /**
      * One planned step, paired with what became of it.

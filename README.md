@@ -2663,8 +2663,8 @@ for ((action, created) in report.createdServiceAccounts()) {
 `inherit` — first unassigns
 the previous binding, then assigns the new one, carrying the previous binding's `tenant_scope`
 across. If the assign half fails, the previous binding is re-assigned, and the step reports `ApplyReport.Status.BINDING_UPDATE_FAILED` with
-`StepOutcome.restoreSucceeded` (and, on `message`, the restore's own error when it too failed) —
-not only a message string. `inherit` reaches the wire only as `false`: an omitted or `true` value
+`StepOutcome.restoreSucceeded` and, when the restore failed too, the restore's own error in
+`StepOutcome.restoreError` (`message` names it as well). `copy` does not carry `restoreError` over. `inherit` reaches the wire only as `false`: an omitted or `true` value
 is never sent (§27.13 S-10 rule 1).
 
 Only a change of `inherit` on the same scope unassigns first. If the process ends between the two
