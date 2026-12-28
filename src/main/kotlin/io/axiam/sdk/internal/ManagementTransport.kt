@@ -60,6 +60,9 @@ class ManagementTransport internal constructor(
     private val refreshGuard: RefreshGuard,
 ) {
 
+    /** The client's deadline for one request; 30 seconds when its timeouts set none. */
+    internal fun restoreLimitMillis(): Long = totalTimeoutMillis(http).takeIf { it > 0 } ?: 30_000L
+
     /** The session every management call rides on; read for §27.4 rule 3. */
     fun session(): SessionState = sessionState
 

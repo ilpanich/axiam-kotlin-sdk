@@ -43,6 +43,16 @@ import io.axiam.sdk.management.models.UpdateServiceAccount
 import io.axiam.sdk.management.models.UpdateUserRequest
 import io.axiam.sdk.management.models.UserResponse
 import java.util.UUID
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The CONTRACT.md §27.6 declarative layer: describe the tenant you want, then
@@ -62,7 +72,11 @@ import java.util.UUID
  * A view over the management API, not a connection: constructing one performs
  * no I/O (§27.2 rule 1).
  */
-class ManifestApi internal constructor(private val api: ManagementApi) {
+class ManifestApi internal constructor(
+    private val api: ManagementApi,
+    /** How long a rebind waits for its restore. */
+    private val restoreLimitMillis: Long,
+) {
 
     /** What the server holds today for one role-side subject binding. */
     private data class ExistingBinding(
@@ -878,6 +892,8 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
                 val outcome = run(s, res)
                 applied += ApplyReport.AppliedStep(s.action, outcome)
             } catch (e: RuntimeException) {
+                // A cancelled apply ends as cancelled, not as a report with a failed step.
+                currentCoroutineContext().ensureActive()
                 applied += ApplyReport.AppliedStep(
                     s.action,
                     // §27.6.2 item 5: a 409's `reason_code` is exposed as data, so the
@@ -908,6 +924,9 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
      * if the assign half fails after the unassign removed the binding, re-assigns it and reports
      * [ApplyReport.Status.BINDING_UPDATE_FAILED] with whether THAT restore succeeded. An
      * unassign answered `404` with AXIAM's `not_found` counts as removed already.
+     *
+     * The restore runs whether or not the caller is cancelled (see [restoreBinding]); the
+     * cancellation is rethrown afterwards.
      */
     private suspend fun runBinding(kind: SubjectKind, s: Step, res: Resolved): ApplyReport.StepOutcome {
         val op = s.spec as BindingOp
@@ -924,6 +943,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
                 assignStated()
                 ApplyReport.StepOutcome(ApplyReport.Status.CREATED)
             } catch (e: RuntimeException) {
+                currentCoroutineContext().ensureActive()
                 failed(
                     if (e is ConflictError && op.holdsRole) {
                         "${e.message} -- giving a subject one role on several scopes needs " +
@@ -936,6 +956,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
         }
 
         val existing = op.existing!!
+        suspend fun restore() = restoreBinding { assign(existing.resourceId, existing.inherit, existing.tenantScope) }
         // Whether THIS run removed the assignment. AXIAM's own 404 says the subject no longer
         // holds what the plan wanted gone (contract 1.75, S2-R6), so it counts as done. The body
         // carries only "not_found" and a message for a human, so an unknown role or subject is not
@@ -945,6 +966,10 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             unassignFor(kind, roleId, subjectId, existing.resourceId)
             true
         } catch (e: RuntimeException) {
+            // The transport cannot interrupt a request on the wire, so the server may have carried
+            // the unassign out. A refused restore means it had not.
+            if (e is CancellationException && s.action.change == ManagementPlan.Change.UPDATE) restore()
+            currentCoroutineContext().ensureActive()
             if ((e as? NotFoundError)?.error != "not_found") {
                 return failed("${e.message} -- the assignment of ${op.label} remains")
             }
@@ -959,6 +984,7 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
         } catch (e: RuntimeException) {
             // A run that removed nothing has nothing to restore.
             if (!removed) {
+                currentCoroutineContext().ensureActive()
                 return failed(
                     "${e.message}; the previous assignment was already gone; the subject holds no such binding",
                 )
@@ -966,13 +992,34 @@ class ManifestApi internal constructor(private val api: ManagementApi) {
             // The unassign already happened: restore the previous binding
             // exactly (its own resource, inherit and tenant_scope) rather
             // than leave the subject with NEITHER binding.
-            val restore = runCatching { assign(existing.resourceId, existing.inherit, existing.tenantScope) }
-            val restoreError = restore.exceptionOrNull()?.let { "; restoring it also failed: ${it.message}" }
+            val restoreError = restore()
+            currentCoroutineContext().ensureActive()
             ApplyReport.StepOutcome(
                 ApplyReport.Status.BINDING_UPDATE_FAILED,
-                message = "${e.message}${restoreError.orEmpty()}",
-                restoreSucceeded = restore.isSuccess,
-            ).also { it.restoreError = restore.exceptionOrNull() }
+                message = "${e.message}${restoreError?.let { "; restoring it also failed: ${it.message}" }.orEmpty()}",
+                restoreSucceeded = restoreError == null,
+            ).also { it.restoreError = restoreError }
+        }
+    }
+
+    /**
+     * Runs the [assign] that restores a removed binding, and returns why it failed, or `null`.
+     *
+     * The caller's cancellation cannot stop it, and it is given the client's own request
+     * deadline, so a server that never answers does not hold the caller for ever. It runs in a
+     * job of its own because the transport blocks its thread: the wait can be given up, the
+     * blocked call cannot.
+     */
+    private suspend fun restoreBinding(assign: suspend () -> Unit): Throwable? = withContext(NonCancellable) {
+        // The context without its job keeps the dispatcher and the apply's session pin.
+        val call = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
+            .async { runCatching { assign() }.exceptionOrNull() }
+        val answered = withTimeoutOrNull(restoreLimitMillis) { listOf(call.await()) }
+        if (answered == null) {
+            call.cancel()
+            NetworkError("the restore did not answer within $restoreLimitMillis ms")
+        } else {
+            answered.single()
         }
     }
 

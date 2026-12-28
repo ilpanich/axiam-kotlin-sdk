@@ -1,5 +1,12 @@
 package io.axiam.sdk.management
 
+import org.junit.jupiter.api.function.ThrowingSupplier
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import okhttp3.mockwebserver.SocketPolicy
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import java.time.Duration
 import io.axiam.sdk.AxiamClient
 import io.axiam.sdk.Sensitive
 import io.axiam.sdk.TestSupport
@@ -91,6 +98,9 @@ class ManifestAdditionsTest {
         var goneBody = OWN_404
         /** AXIAM 1.7.1 and earlier: one assignment per (subject, role). */
         var oneScopePerRole = false
+        /** Sees each role write before it is applied; a non-null answer replaces the fake's, which then applies nothing. */
+        @Volatile
+        var onRoleWrite: ((String) -> MockResponse?)? = null
 
         fun seedResource(name: String, metadata: JsonObject = JsonObject(emptyMap()), resourceType: String = "site"): UUID {
             val id = UUID.randomUUID()
@@ -246,6 +256,12 @@ class ManifestAdditionsTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
+                when (request.requestUrl!!.encodedPath) {
+                    "/api/v1/auth/login", "/api/v1/auth/refresh" -> return TestSupport.loginOkResponse()
+                }
+                if (request.method != "GET" && request.requestUrl!!.encodedPath.startsWith("/api/v1/roles/")) {
+                    tenant.onRoleWrite?.invoke(request.method!!)?.let { return it }
+                }
                 val path = request.path.orEmpty().substringBefore('?')
                 if (path == "/api/v1/auth/login") {
                     return TestSupport.loginOkResponse()
@@ -571,6 +587,113 @@ class ManifestAdditionsTest {
         val restoreError = outcome.restoreError!!.message!!
         assertTrue(restoreError.contains("0 more to refuse"), restoreError)
         assertFalse(restoreError.contains("1 more to refuse"), restoreError)
+    }
+
+    // -------------------------------------------------------------------
+    // §27.6.1, a caller cancelled during a rebind
+    // -------------------------------------------------------------------
+
+    /** `ann` holds `concierge` at `site-1`, not inherited; the manifest wants it inherited, so a rebind. */
+    private fun seedRebind(): ManagementManifest {
+        val site = tenant.seedResource("site-1")
+        val role = tenant.seedRole("Concierge")
+        tenant.seedAssignment(FakeAssignment("users", role, tenant.seedUser("ann"), site, false, null))
+        return binding("users", ManagementManifest.RoleBinding.at("concierge", "s1"))
+    }
+
+    /**
+     * Applies [manifest] through [using] and cancels the applying coroutine when [onWrite] says so,
+     * as the server receives that role write. Returns whether the apply ended as cancelled.
+     */
+    private fun applyCancelledAt(
+        manifest: ManagementManifest,
+        using: AxiamClient = client,
+        onWrite: (method: String, seenBefore: Int) -> Pair<Boolean, MockResponse?>,
+    ): Boolean = runBlocking {
+        var returned = false
+        val count = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val job = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+            using.management().manifest().apply(manifest)
+            returned = true
+        }
+        tenant.onRoleWrite = { method ->
+            val before = count.merge(method, 1, Int::plus)!! - 1
+            val (cancel, answer) = onWrite(method, before)
+            if (cancel) job.cancel()
+            answer
+        }
+        job.join()
+        job.isCancelled && !returned
+    }
+
+    private fun assertStillHeld() {
+        val held = tenant.assignments.map { it.inherit }
+        assertEquals(listOf(false), held, "the previous assignment, and only it, must be held")
+    }
+
+    @Test
+    fun `cancelled while the removal is in flight restores the previous binding`() {
+        val manifest = seedRebind()
+        val cancelled = applyCancelledAt(manifest) { method, _ -> (method == "DELETE") to null }
+        assertStillHeld()
+        assertTrue(cancelled, "the cancellation is rethrown")
+    }
+
+    @Test
+    fun `cancelled after the removal restores the previous binding`() {
+        val manifest = seedRebind()
+        tenant.refuseAssigns = 1 // the new assignment is never applied
+        val cancelled = applyCancelledAt(manifest) { method, before -> (method == "POST" && before == 0) to null }
+        assertStillHeld()
+        assertTrue(cancelled, "the cancellation is rethrown")
+    }
+
+    @Test
+    fun `cancelled while the restore runs still restores the previous binding`() {
+        val manifest = seedRebind()
+        tenant.refuseAssigns = 1
+        runBlocking { client.login("ann@example.com", java.util.UUID.randomUUID().toString()) }
+        var restoreSent = false
+        // The first restore is answered 401, so the restore still has a refresh and a replay to do
+        // when the cancellation lands.
+        val cancelled = applyCancelledAt(manifest) { method, before ->
+            if (method == "POST" && before == 1) {
+                restoreSent = true
+                true to TestSupport.json(401, "{}")
+            } else {
+                false to null
+            }
+        }
+        assertTrue(restoreSent, "the restore was sent")
+        assertStillHeld()
+        assertTrue(cancelled, "the cancellation is rethrown")
+    }
+
+    @Test
+    fun `a restore that a dead server never answers is given up`() {
+        val manifest = seedRebind()
+        tenant.refuseAssigns = 1
+        // No read timeout: the call itself would wait for ever, so only the restore's own limit ends it.
+        val patient = AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID)
+            .orgId(TestSupport.ORG_ID)
+            .acceptAnyTenantAudience()
+            .connectTimeout(Duration.ofMillis(500))
+            .writeTimeout(Duration.ofMillis(500))
+            .readTimeout(Duration.ZERO)
+            .build()
+        runBlocking { patient.login("ann@example.com", java.util.UUID.randomUUID().toString()) }
+        var posts = 0
+        tenant.onRoleWrite = { method ->
+            if (method == "POST" && posts++ == 1) MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) else null
+        }
+
+        val outcome = assertTimeoutPreemptively(Duration.ofSeconds(15), ThrowingSupplier {
+            runBlocking { patient.management().manifest().apply(manifest) }
+        }).failure!!.outcome
+
+        assertEquals(ApplyReport.Status.BINDING_UPDATE_FAILED, outcome.status)
+        assertEquals(false, outcome.restoreSucceeded)
+        assertTrue(outcome.restoreError!!.message!!.contains("did not answer"), outcome.restoreError!!.message!!)
     }
 
     // -------------------------------------------------------------------

@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Re-vendored `openapi.json` and `management-registry.json`. The spec gains the browser-only
   `POST /oauth2/authorize/logout`, AXIAM's own sign-out confirmation, which no SDK operation calls.
   The SDK's API and `CONTRACT.md` (1.75) are unchanged.
+### Fixed: a coroutine cancelled during a role rebind keeps the previous assignment (CONTRACT §27.6.1)
+
+- A manifest rebind unassigns and then assigns. Cancelling `apply` in between also cancelled the
+  restore, which could leave the account without the role. The restore now runs whether or not the
+  caller is cancelled, and the cancellation is rethrown afterwards. That includes a cancellation
+  while the unassign is in flight.
+- The restore waits at most as long as the client's timeouts allow one request (30 seconds when
+  they set no limit), and is reported as failed after that.
+- A cancelled `apply` now throws the cancellation instead of returning a report with a failed step.
+
 ### Added: the error of a failed role restore (CONTRACT §27.6.1)
 
 - `ApplyReport.StepOutcome.restoreError`: when a rebind fails and restoring the previous binding
