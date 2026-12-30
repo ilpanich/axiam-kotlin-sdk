@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Re-vendored `openapi.json` and `management-registry.json`. The spec gains the browser-only
   `POST /oauth2/authorize/logout`, AXIAM's own sign-out confirmation, which no SDK operation calls.
   The SDK's API and `CONTRACT.md` (1.75) are unchanged.
+### Fixed: a resource id is accepted in its canonical form only
+
+- `requireAccess` and `@AxiamRequireAccess` take a resource id in the 36-character UUID form only.
+  A short form such as `1-1-1-1-1`, which `UUID.fromString` pads to another id, is now a
+  `400 invalid_request`.
+
 ### Fixed: a coroutine cancelled during a role rebind keeps the previous assignment (CONTRACT §27.6.1)
 
 - A manifest rebind unassigns and then assigns. Cancelling `apply` in between also cancelled the
