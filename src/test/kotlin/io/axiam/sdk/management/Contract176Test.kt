@@ -1,5 +1,6 @@
 package io.axiam.sdk.management
 
+import io.axiam.sdk.TestSupport
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.NotFoundError
 import io.axiam.sdk.errors.ValidationError
@@ -438,6 +439,36 @@ class Contract176Test : ManagementTestBase() {
             assertThrows(RuntimeException::class.java) { kotlinx.coroutines.runBlocking { call(closed) } }
         }
         assertEquals(0, seen.size)
+    }
+
+    /** A call made without a session adopts nothing its answer sets. */
+    @Test
+    fun `an anonymous answer signs nobody in`() {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<okhttp3.mockwebserver.RecordedRequest>()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                seen.add(request)
+                return okhttp3.mockwebserver.MockResponse()
+                    .addHeader("Set-Cookie", "axiam_access=${TestSupport.fakeJwt()}; Path=/")
+                    .addHeader("Set-Cookie", "axiam_refresh=r; Path=/")
+                    .addHeader("X-CSRF-Token", "c")
+                    .setBody("""{"profile":"p","status":"ok"}""")
+            }
+        }
+        fresh().use { never ->
+            kotlinx.coroutines.runBlocking {
+                never.management().platform().health()
+                seen.clear()
+                assertThrows(io.axiam.sdk.errors.AuthError::class.java) {
+                    kotlinx.coroutines.runBlocking { never.management().privacy().listConsents() }
+                }
+                assertEquals(0, seen.size)
+                never.management().platform().health()
+            }
+            assertEquals(null, seen.single().getHeader("Authorization"))
+            assertEquals(null, seen.single().getHeader("Cookie"))
+            assertEquals(null, seen.single().getHeader("X-CSRF-Token"))
+        }
     }
 
     /** §16.2: cancel_delete spends a single-use token, so it is sent once. */

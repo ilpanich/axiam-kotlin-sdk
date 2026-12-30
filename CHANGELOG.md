@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stay in their own segment: `""`, `"."` and `".."` are refused before any request, also by
   `SsfReceiver.poll` and the UMA resource calls.
 - `platform().health`, `platform().ready` and `privacy().cancelDelete` need no session; they were
-  refused without one, so an account marked for deletion could not be kept through the SDK.
+  refused without one, so an account marked for deletion could not be kept through the SDK. Made
+  without a session, they adopt no cookie or CSRF token the answer sets.
 - A transfer that breaks off is a `NetworkError` (a management `GET` is retried), no longer a raw
   `java.net.ProtocolException`.
 - `serviceAccounts().rotateSecret` drops the `authenticateDevice()` token of the account it rotates.

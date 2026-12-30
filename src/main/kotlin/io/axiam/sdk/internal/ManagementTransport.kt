@@ -246,8 +246,12 @@ class ManagementTransport internal constructor(
         }
 
         val request = Request.Builder().url(url.build()).tag(SessionTag::class.java, session)
-        // Neither bearer nor cookie, and so no refresh on a 401.
-        if (anonymous) request.header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
+        // Detached: neither bearer nor cookie is sent, and nothing the answer sets is adopted.
+        if (anonymous) {
+            request.tag(Detached::class.java, Detached)
+                .header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
+                .header("X-Tenant-ID", sessionState.tenantId())
+        }
         // §5.2 rule 1: every §27 management request carries the acting tenant
         // when this handle has one, beside §5's X-Tenant-ID (already added by
         // AuthHeaderInterceptor on the shared httpClient).
@@ -305,7 +309,7 @@ class ManagementTransport internal constructor(
         session: SessionTag,
     ): Response {
         val first = execute(operation, client, request)
-        if (first.code != 401 || sessionState.deviceToken() != null || body?.contains(CURRENT_PASSWORD) == true) {
+        if (first.code != 401 || request.tag(Detached::class.java) != null || sessionState.deviceToken() != null || body?.contains(CURRENT_PASSWORD) == true) {
             return first
         }
         val observed = sessionState.refreshableAccessToken() ?: return first
