@@ -1,5 +1,7 @@
 package io.axiam.sdk.management
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
 import org.junit.jupiter.api.function.ThrowingSupplier
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import okhttp3.mockwebserver.SocketPolicy
@@ -620,11 +622,15 @@ class ManifestAdditionsTest {
             val before = count.merge(method, 1, Int::plus)!! - 1
             val (cancel, answer) = onWrite(method, before)
             if (cancel) job.cancel()
+            heldDelete?.also { heldDelete = null }?.invoke()
             answer
         }
         job.join()
         job.isCancelled && !returned
     }
+
+    /** Run after the cancellation, while the DELETE is still unanswered. */
+    private var heldDelete: (() -> Unit)? = null
 
     private fun assertStillHeld() {
         val held = tenant.assignments.map { it.inherit }
@@ -694,6 +700,170 @@ class ManifestAdditionsTest {
         assertEquals(ApplyReport.Status.BINDING_UPDATE_FAILED, outcome.status)
         assertEquals(false, outcome.restoreSucceeded)
         assertTrue(outcome.restoreError!!.message!!.contains("did not answer"), outcome.restoreError!!.message!!)
+    }
+
+    /** What `ManifestApi` logs while [block] runs. */
+    private fun logged(block: () -> Unit): List<String> {
+        val logger = java.util.logging.Logger.getLogger(ManifestApi::class.java.name)
+        val records = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val handler = object : java.util.logging.Handler() {
+            override fun publish(record: java.util.logging.LogRecord) {
+                records += record.message
+            }
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        logger.addHandler(handler)
+        try {
+            block()
+        } finally {
+            logger.removeHandler(handler)
+        }
+        return records
+    }
+
+    @Test
+    fun `a cancelled caller whose unassign was refused assigns nothing`() {
+        for (status in listOf(400, 403, 409, 429)) {
+            resetTenant()
+            val manifest = seedRebind()
+            var posts = 0
+            val cancelled = applyCancelledAt(manifest) { method, _ ->
+                if (method == "POST") posts++
+                (method == "DELETE") to if (method == "DELETE") TestSupport.json(status, "{}") else null
+            }
+            assertEquals(0, posts, "no assign follows a refused unassign ($status)")
+            assertTrue(cancelled, "the cancellation is rethrown")
+        }
+    }
+
+    @Test
+    fun `a cancelled caller whose unassign has an unknown outcome gets the binding back`() {
+        for (status in listOf(408, 500, 503)) {
+            resetTenant()
+            val manifest = seedRebind()
+            var posts = 0
+            applyCancelledAt(manifest) { method, _ ->
+                if (method == "POST") posts++
+                (method == "DELETE") to if (method == "DELETE") TestSupport.json(status, "{}") else null
+            }
+            assertEquals(1, posts, "the restore is sent ($status)")
+        }
+    }
+
+    /** The server goes on with a request it has received: nothing may overtake it. */
+    @Test
+    fun `nothing is sent until the held unassign is answered`() {
+        val manifest = seedRebind()
+        val posts = java.util.concurrent.atomic.AtomicInteger()
+        var postsDuringHold = -1
+        val cancelled = applyCancelledAt(manifest) { method, _ ->
+            if (method == "POST") posts.incrementAndGet()
+            if (method == "DELETE") {
+                // applyCancelledAt cancels after this returns, so cancel and hold on a second thread.
+                (true to null).also { heldDelete = { Thread.sleep(500); postsDuringHold = posts.get() } }
+            } else {
+                false to null
+            }
+        }
+        assertEquals(0, postsDuringHold, "no request before the unassign is answered")
+        assertEquals(1, posts.get(), "then the pair goes on")
+        assertStillHeld()
+        assertTrue(cancelled, "the cancellation is rethrown")
+    }
+
+    /** A 409 to a restore made without knowing says the binding was there then, not that it stays. */
+    @Test
+    fun `a conflict to a restore made without knowing is logged`() {
+        val manifest = seedRebind()
+        val records = logged {
+            applyCancelledAt(manifest) { method, _ ->
+                (method == "DELETE") to TestSupport.json(if (method == "DELETE") 500 else 409, "{}")
+            }
+        }
+        assertEquals(1, records.size, records.toString())
+    }
+
+    /** A coroutine timeout returns only after the pair has ended. */
+    @Test
+    fun `a timed out apply returns after the binding is back`() = runBlocking {
+        val manifest = seedRebind()
+        tenant.onRoleWrite = { method ->
+            if (method == "DELETE") Thread.sleep(600)
+            null
+        }
+        assertNull(withTimeoutOrNull(300) { client.management().manifest().apply(manifest) })
+        assertStillHeld()
+    }
+
+    /** §27.6.1, two runs on one client: the second reads nothing while the first is running. */
+    @Test
+    fun `a second run waits for the whole first one`() = runBlocking {
+        val manifest = seedRebind()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val answer = java.util.concurrent.CountDownLatch(1)
+        val order = java.util.concurrent.CopyOnWriteArrayList<String>()
+        tenant.onRoleWrite = { method ->
+            if (method == "DELETE") {
+                entered.countDown()
+                answer.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            null
+        }
+        val first = async(Dispatchers.Default) {
+            client.management().manifest().apply(manifest).also { order += "apply" }
+        }
+        assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        val second = async(Dispatchers.Default) {
+            client.management().manifest().plan(manifest).also { order += "plan" }
+        }
+        kotlinx.coroutines.delay(500)
+        assertEquals(emptyList<String>(), order.toList(), "the second run waits")
+        answer.countDown()
+        first.await()
+        assertTrue(second.await().isConverged)
+        assertEquals(listOf("apply", "plan"), order.toList())
+    }
+
+    @Test
+    fun `every subject kind is restored when cancelled during the removal`() {
+        for (kind in kinds) {
+            resetTenant()
+            val site = tenant.seedResource("site-1")
+            val role = tenant.seedRole("Concierge")
+            tenant.seedAssignment(FakeAssignment(kind, role, seedSubject(kind), site, false, null))
+            applyCancelledAt(binding(kind, ManagementManifest.RoleBinding.at("concierge", "s1"))) { method, _ ->
+                (method == "DELETE") to null
+            }
+            assertEquals(listOf(false), tenant.assignments.map { it.inherit }, kind)
+        }
+    }
+
+    @Test
+    fun `a client closed during the removal sends nothing more and logs the loss once`() {
+        val manifest = seedRebind()
+        val closing = AxiamClient.builder(server.url("/").toString(), TestSupport.TENANT_ID)
+            .orgId(TestSupport.ORG_ID)
+            .acceptAnyTenantAudience()
+            .build()
+        runBlocking { closing.login("ann@example.com", java.util.UUID.randomUUID().toString()) }
+        var posts = 0
+        tenant.onRoleWrite = { method ->
+            if (method == "DELETE") closing.close() else posts++
+            null
+        }
+        val records = logged { runBlocking { runCatching { closing.management().manifest().apply(manifest) } } }
+        assertEquals(0, posts)
+        assertEquals(1, records.size, records.toString())
+        assertTrue(records.single().contains("user ") && records.single().contains("resource "), records.single())
+    }
+
+    @Test
+    fun `a failed restore is logged once`() {
+        val manifest = seedRebind()
+        tenant.refuseAssigns = 2
+        val records = logged { runBlocking { client.management().manifest().apply(manifest) } }
+        assertEquals(1, records.size, records.toString())
     }
 
     // -------------------------------------------------------------------

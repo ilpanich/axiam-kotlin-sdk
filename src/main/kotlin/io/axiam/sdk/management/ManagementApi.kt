@@ -288,5 +288,5 @@ class ManagementApi internal constructor(
      *
      * @return the manifest handle
      */
-    fun manifest(): ManifestApi = ManifestApi(this, transport.restoreLimitMillis())
+    fun manifest(): ManifestApi = ManifestApi(this, transport.restoreLimitMillis(), transport.session().manifestGate)
 }
