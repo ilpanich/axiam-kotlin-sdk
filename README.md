@@ -42,6 +42,18 @@ SDK drops it. It covers CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's
 1.38 shape: all **thirteen** operations, including the four public "Sign in with X" entry points,
 as `suspend` functions on the same `AxiamClient`.
 
+`privacy().downloadExport(token)` and `tenants().exportAudit(tenantId)` return the export as `ByteArray`,
+exactly as received, held in memory (request a very large audit trail directly). It holds personal
+data. The request timeout covers the transfer, so a large export can need a longer one. A download link works once and the call is never retried: if the answer is lost, request a new
+export.
+
+```kotlin
+val export = client.management().privacy().downloadExport(token)   // the link works once: store it
+File("my-data.json").writeBytes(export)
+val trail = client.management().tenants().exportAudit(tenantId = tenantId)
+File("audit.ndjson").writeBytes(trail)
+```
+
 **Contract 1.75 — second round of the audit (§34.19, §27.17).** `CONTRACT.md`, `openapi.json` and
 `management-registry.json` are now those of contract 1.75 (207 operations in 29 namespaces) and the §27 layer is
 regenerated. [CHANGELOG.md](CHANGELOG.md) lists what changed in this SDK. AXIAM 1.8.0 is the first server release that implements contract 1.75. The SDK also works with an

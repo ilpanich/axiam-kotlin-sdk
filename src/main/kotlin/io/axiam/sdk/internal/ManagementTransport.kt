@@ -103,7 +103,9 @@ class ManagementTransport internal constructor(
         val tag = coroutineContext[OperationPin]?.tag(sessionState)
             ?: SessionTag(sessionState.sessionGeneration(), true)
         if (method != "GET") {
-            return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty, tag)
+            return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty, tag, http) {
+                readBody(operation, it)
+            }
         }
         return Retry.withRetry(
             operation = operation,
@@ -114,8 +116,68 @@ class ManagementTransport internal constructor(
             retryable = { it !is ValidationError },
         ) { n ->
             val sent = if (n == 1) tag else SessionTag(tag.generation, true)
-            attempt(operation, method, pathTemplate, path, query, body, n, untypedWhenEmpty, sent)
+            attempt(operation, method, pathTemplate, path, query, body, n, untypedWhenEmpty, sent, http) {
+                readBody(operation, it)
+            }
         }
+    }
+
+    /**
+     * As [send], for an operation whose answer is data for the caller (§27.8, "Raw bodies"): the
+     * body is returned exactly as received. Sent once: a download link is spent once the server
+     * has answered, and a second request would report a `404` in place of the cause.
+     */
+    suspend fun sendBytes(
+        operation: String,
+        method: String,
+        pathTemplate: String,
+        path: String,
+    ): ByteArray {
+        ensureOpen()
+        requireSession(operation)
+        val tag = coroutineContext[OperationPin]?.tag(sessionState)
+            ?: SessionTag(sessionState.sessionGeneration(), true)
+        return attempt(operation, method, pathTemplate, path, emptyMap(), null, 1, false, tag, onceHttp) {
+            try {
+                it.body?.bytes() ?: ByteArray(0)
+            } catch (e: IOException) {
+                throw NetworkError("$operation: the server's answer broke off", IOException(e.javaClass.simpleName))
+            }
+        }
+    }
+
+    /**
+     * As [send], for a `GET` that spends a single-use token in its URL (§16.2): sent once, and no
+     * transport error quotes the URL.
+     */
+    suspend fun sendOnce(
+        operation: String,
+        method: String,
+        pathTemplate: String,
+        path: String,
+        query: Map<String, String?>,
+    ) {
+        ensureOpen()
+        requireSession(operation)
+        val tag = coroutineContext[OperationPin]?.tag(sessionState)
+            ?: SessionTag(sessionState.sessionGeneration(), true)
+        attempt(operation, method, pathTemplate, path, query, null, 1, false, tag, onceHttp) {
+            readBody(operation, it)
+        }
+    }
+
+    /**
+     * For [sendBytes] and [sendOnce]: OkHttp's own re-sends are off, the one for a `503` with `Retry-After: 0`
+     * included.
+     */
+    private val onceHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .retryOnConnectionFailure(false)
+            .addNetworkInterceptor { chain ->
+                val answer = chain.proceed(chain.request())
+                if (answer.code == 503) answer.newBuilder().removeHeader("Retry-After").build() else answer
+            }
+            .build()
     }
 
     /**
@@ -141,7 +203,7 @@ class ManagementTransport internal constructor(
         }
     }
 
-    private suspend fun attempt(
+    private suspend fun <T> attempt(
         operation: String,
         method: String,
         pathTemplate: String,
@@ -151,7 +213,9 @@ class ManagementTransport internal constructor(
         attemptNumber: Int,
         untypedWhenEmpty: Boolean,
         session: SessionTag,
-    ): JsonElement? {
+        client: OkHttpClient,
+        read: (Response) -> T,
+    ): T {
         val url = (baseUrl + path).toHttpUrlOrNull()?.newBuilder()
             ?: throw NetworkError("$operation: could not build a URL for $path")
         // Sorted so a request is reproducible from its telemetry, and so two
@@ -189,7 +253,7 @@ class ManagementTransport internal constructor(
         val span = telemetry.startRequest(operation, method, pathTemplate, attemptNumber)
 
         val response = try {
-            refreshedAndReplayed(operation, request.build(), body, session)
+            refreshedAndReplayed(operation, client, request.build(), body, session)
         } catch (e: Throwable) {
             span.end(null, TelemetryEvent.Outcome.FAILURE)
             throw e
@@ -201,7 +265,7 @@ class ManagementTransport internal constructor(
                 throw classify(operation, it)
             }
             span.end(it.code, TelemetryEvent.Outcome.SUCCESS)
-            return readBody(operation, it)
+            return read(it)
         }
     }
 
@@ -214,11 +278,12 @@ class ManagementTransport internal constructor(
      */
     private suspend fun refreshedAndReplayed(
         operation: String,
+        client: OkHttpClient,
         request: Request,
         body: String?,
         session: SessionTag,
     ): Response {
-        val first = execute(operation, request)
+        val first = execute(operation, client, request)
         if (first.code != 401 || sessionState.deviceToken() != null || body?.contains(CURRENT_PASSWORD) == true) {
             return first
         }
@@ -240,14 +305,21 @@ class ManagementTransport internal constructor(
         if (sessionState.sessionGeneration() != sentUnder) {
             throw AuthError("$operation: the session changed while the call was in flight; it is not repeated")
         }
-        return execute(operation, request.newBuilder().tag(SessionTag::class.java, SessionTag(sentUnder, true)).build())
+        return execute(operation, client, request.newBuilder().tag(SessionTag::class.java, SessionTag(sentUnder, true)).build())
     }
 
-    private suspend fun execute(operation: String, request: Request): Response =
+    private suspend fun execute(operation: String, client: OkHttpClient, request: Request): Response =
         withContext(Dispatchers.IO) {
             try {
-                http.newCall(request).execute()
+                client.newCall(request).execute()
             } catch (e: IOException) {
+                // A download's path holds its token, and the library's own text can quote the URL.
+                if (client === onceHttp) {
+                    throw NetworkError(
+                        "$operation: the request failed or its answer broke off",
+                        IOException(e.javaClass.simpleName),
+                    )
+                }
                 throw NetworkError("$operation: request failed: ${e.message}", e)
             }
         }

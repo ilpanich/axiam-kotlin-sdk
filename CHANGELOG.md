@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added: contract 1.76
 
 - `emailTemplates` (8 operations) and `privacy().getOidcConsentClient`.
+- `privacy().downloadExport` and `tenants().exportAudit` return the export as `ByteArray`, exactly as
+  received (they threw it away before). `downloadExport` is sent once: its link works once.
+  **Upgrade note:** recompile; the return type was `Unit`.
 - `tokensValidAfter`, `AccountLockReport.addressHistory` (empty when the server sends none),
   `linkDeletionGraceDays` (carried by `toInput` of a directory configuration) and `algorithm` on MFA
   methods, enrolled WebAuthn credentials and compliance report entries.
@@ -41,6 +44,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   logged as a warning.
 - `AccountLockReport` and `AddressChange` leave e-mail addresses out of `toString()`.
 - A management answer that does not decode no longer quotes any of itself in the error.
+- `privacy().cancelDelete` is sent once: it spends a single-use token and was retried as a `GET`.
+- `reactorConnectionFactory` refuses a URL whose host or port cannot be read (`my_broker`, port
+  `99x`): the RabbitMQ client would have dialled `localhost` as `guest`. It names no scheme but
+  `amqp`.
+- A `GET` is redirected only within its origin (or `http` 80 to `https` 443 of the same host); any
+  other redirect is a `NetworkError` without the `Location`, and a discovery request carries no
+  bearer. **Upgrade note:** a deployment that redirects reads to another host or port must be
+  addressed directly.
+- The reason logged for a failed sign-in holds no control character, and an answer that does not
+  parse is not quoted in the error.
+- `reactorConnectionFactory` no longer puts the broker URL, which can hold a password, into an error
+  or its cause.
 - A manifest role rebind cancelled while the unassign was refused no longer assigns the previous
   binding again; a `409` to a restore after an unanswered unassign is logged, and a binding that may
   be lost is logged.

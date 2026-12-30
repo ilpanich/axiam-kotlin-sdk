@@ -54,11 +54,17 @@ class PrivacyApi internal constructor(
      *
      * Issues `GET /api/v1/account/export/{token}`.
      *
+     * Returns the body exactly as received, which holds personal data; it is held in memory, so
+     * request a very large one directly. The request timeout covers the transfer: a large export
+     * can need a longer one. The link works once: it is never retried, and if the answer is lost a
+     * new export has to be requested.
+     *
      * @param token the token to address
+     * @return the server response
      */
-    suspend fun downloadExport(token: String) {
+    suspend fun downloadExport(token: String): ByteArray {
         val path = "/api/v1/account/export/${ManagementSupport.pathSegment("privacy.download_export", "token", token)}"
-        transport.send(
+        return transport.sendBytes(
             operation = "privacy.download_export",
             method = "GET",
             pathTemplate = "/api/v1/account/export/{token}",
@@ -77,7 +83,7 @@ class PrivacyApi internal constructor(
         replaceWith = ReplaceWith("downloadExport(token.toString())"),
         level = DeprecationLevel.WARNING,
     )
-    suspend fun downloadExport(token: UUID): Unit = downloadExport(token.toString())
+    suspend fun downloadExport(token: UUID): ByteArray = downloadExport(token.toString())
 
     /**
      * Initiates Art. 17 erasure: immediately disables the account, revokes all sessions, emails a
@@ -115,7 +121,7 @@ class PrivacyApi internal constructor(
     suspend fun cancelDelete(token: String) {
         val path = "/api/v1/auth/account/delete/cancel"
         val query = mapOf("token" to token)
-        transport.send(
+        transport.sendOnce(
             operation = "privacy.cancel_delete",
             method = "GET",
             pathTemplate = "/api/v1/auth/account/delete/cancel",

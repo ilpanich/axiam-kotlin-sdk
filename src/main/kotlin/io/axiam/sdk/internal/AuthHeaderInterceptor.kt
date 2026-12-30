@@ -73,7 +73,10 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
         if (sameHost) {
             builder.header("X-Tenant-ID", session.tenantId())
             // §9 rule 10: a sign-in carries nothing of the session before it
-            if (!credentialFree && original.tag(SignIn::class.java) == null) {
+            // and a discovery request carries no bearer (§12.1)
+            if (!credentialFree && original.tag(SignIn::class.java) == null &&
+                "/.well-known/" !in original.url.encodedPath
+            ) {
                 // CONTRACT.md §6.1 rule 6: an adopted device token is a BEARER
                 // credential, never a cookie, and rides ALONE — no CSRF
                 // forwarding (there is no fresh one to forward; the response

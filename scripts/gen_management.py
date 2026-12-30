@@ -1488,6 +1488,10 @@ RELEASED_AS_UUID = {
 }
 
 
+# GETs that spend a single-use token: never retried, nor re-sent (§16.2).
+SENT_ONCE = {"privacy.cancel_delete"}
+
+
 def emit_uuid_variant(canonical: str, name: str, params: list[dict[str, str]], ret: str) -> list[str]:
     """The released ``UUID`` signature of an operation that takes text."""
     old = prop(RELEASED_AS_UUID[canonical])
@@ -1582,6 +1586,10 @@ def response_kotlin(op: dict[str, Any]) -> tuple[str, str]:
     exists to prevent.
     """
     kind, schema = op["response"]["kind"], op["response"]["schema"]
+    if kind == "bytes":
+        return "ByteArray", "bytes"
+    if kind not in ("none", "array", "object", "page"):
+        raise SystemExit(f"unknown response kind: {kind!r}")
     if kind == "none" or not schema:
         return "Unit", "unit"
     model = pascal(schema)
@@ -1644,7 +1652,15 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
     if ret != "Unit":
         tags.append(f"@return {'the page of results' if shape == 'page' else 'the server response'}")
 
-    lines = kdoc(operation_doc(op, canonical), "    ", tags)
+    text = operation_doc(op, canonical)
+    if shape == "bytes":
+        text += ("\n\nReturns the body exactly as received, which holds personal data; it is held in "
+                 "memory, so request a very large one directly. The request timeout covers the transfer: "
+                 "a large export can need a longer one.")
+        if canonical == "privacy.download_export":
+            text += (" The link works once: it is never retried, and if the answer is lost a new "
+                     "export has to be requested.")
+    lines = kdoc(text, "    ", tags)
     signature = ", ".join(f"{p['name']}: {p['type']}" for p in params)
     declared = "" if ret == "Unit" else f": {ret}"
     lines.append(f"    suspend fun {prop(opname)}({signature}){declared} {{")
@@ -1689,7 +1705,12 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         body_arg = ", body = payload, untypedWhenEmpty = true"
 
     query_arg = ", query = query" if (other or op["paginated"]) else ""
-    lines.append(("        transport.send(" if shape == "unit" else "        val node = transport.send("))
+    if shape == "bytes":
+        lines.append("        return transport.sendBytes(")
+    elif canonical in SENT_ONCE:
+        lines.append("        transport.sendOnce(")
+    else:
+        lines.append(("        transport.send(" if shape == "unit" else "        val node = transport.send("))
     lines.append(f'            operation = "{canonical}",')
     lines.append(f'            method = "{op["method"]}",')
     lines.append(f'            pathTemplate = "{op["path"]}",')
@@ -1930,6 +1951,8 @@ def example_response(op: dict[str, Any]) -> str:
     schema name is how a bare-array route ends up mounted with a bare object.
     """
     kind, schema = op["response"]["kind"], op["response"]["schema"]
+    if kind == "bytes":
+        return '"example"'
     if kind == "none" or not schema:
         return '""'
     item = example_for(schema)
@@ -2078,6 +2101,8 @@ def emit_test() -> str:
                          f'{op["response"]["status"]}, body)')
             if shape == "unit":
                 lines.append(f"        assertEquals(Unit, {call})")
+            elif shape == "bytes":
+                lines.append(f"        assertEquals(body, String({call}))")
             else:
                 lines.append(f"        val result = {call}")
                 model = (ret[len("Page<"):-1] if shape == "page"

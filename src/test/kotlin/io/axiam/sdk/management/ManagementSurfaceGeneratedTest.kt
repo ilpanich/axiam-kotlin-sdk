@@ -262,9 +262,9 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     /** Exercises tenants.export_audit. */
     @Test
     fun `tenants export_audit`() = runTest {
-        val body = ""
+        val body = "example"
         mount("POST", "/api/v1/organizations/$ORG_ID/tenants/$EXAMPLE_ID/audit-export", 200, body)
-        assertEquals(Unit, client.management().tenants().exportAudit(tenantId = EXAMPLE_ID))
+        assertEquals(body, String(client.management().tenants().exportAudit(tenantId = EXAMPLE_ID)))
     }
 
     /** Exercises users.list. */
@@ -2085,9 +2085,9 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     /** Exercises privacy.download_export. */
     @Test
     fun `privacy download_export`() = runTest {
-        val body = ""
+        val body = "example"
         mount("GET", "/api/v1/account/export/$EXAMPLE_ID", 200, body)
-        assertEquals(Unit, client.management().privacy().downloadExport(token = "$EXAMPLE_ID"))
+        assertEquals(body, String(client.management().privacy().downloadExport(token = "$EXAMPLE_ID")))
     }
 
     /** Exercises privacy.request_delete. */

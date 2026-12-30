@@ -171,12 +171,17 @@ class TenantsApi internal constructor(
      * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
      * that look idempotent.
      *
+     * Returns the body exactly as received, which holds personal data; it is held in memory, so
+     * request a very large one directly. The request timeout covers the transfer: a large export
+     * can need a longer one.
+     *
      * @param tenantId the tenant id to address
+     * @return the server response
      */
-    suspend fun exportAudit(tenantId: UUID) {
+    suspend fun exportAudit(tenantId: UUID): ByteArray {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "tenants.export_audit")
         val path = "/api/v1/organizations/${orgId}/tenants/${tenantId}/audit-export"
-        transport.send(
+        return transport.sendBytes(
             operation = "tenants.export_audit",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export",
