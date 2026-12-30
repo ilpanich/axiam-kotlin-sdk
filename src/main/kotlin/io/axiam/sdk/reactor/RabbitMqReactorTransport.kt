@@ -129,19 +129,31 @@ public fun reactorConnectionFactory(
     val scheme = try {
         URI(uri).scheme?.lowercase()
     } catch (e: Exception) {
-        throw NetworkError("reactor broker URI is not a valid URI: ${e.message}", e)
+        // The message quotes the URI, which may hold a password: only the failure's kind.
+        throw NetworkError("reactor broker URI is not a valid URI", IllegalArgumentException(e.javaClass.simpleName))
     }
     if (scheme != "amqps") {
         throw NetworkError(
             "a reactor MUST connect over amqps:// (CONTRACT.md §8b rules 1 and 5) — " +
-                "got '${scheme ?: "no scheme"}'. HMAC gives authenticity, not confidentiality, " +
+                // what precedes "://" may be a user name: only the plaintext scheme is named
+                "got ${if (scheme == "amqp") "amqp://" else "another scheme or none"}. " +
+                "HMAC gives authenticity, not confidentiality, " +
                 "and there is no plaintext fallback.",
         )
     }
 
+    // Without a host java.net.URI could read, the library would dial localhost as guest.
+    if (URI(uri).host == null) {
+        throw NetworkError("reactor broker URI has no readable host and port; nothing is dialled by default")
+    }
+
     val tls = TlsFactory.build(customCaPem, clientCertPem, clientKeyPem)
     return ConnectionFactory().apply {
-        setUri(uri)
+        try {
+            setUri(uri)
+        } catch (e: Exception) {
+            throw NetworkError("reactor broker URI is not usable", IllegalArgumentException(e.javaClass.simpleName))
+        }
         useSslProtocol(tls.sslContext)
         // Verify the broker's hostname against its certificate. There is
         // deliberately no switch anywhere in this SDK to turn this back off.
