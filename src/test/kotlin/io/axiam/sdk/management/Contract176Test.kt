@@ -382,6 +382,64 @@ class Contract176Test : ManagementTestBase() {
         assertEquals(null, sent)
     }
 
+    private val sessionless = listOf<Triple<String, String, suspend (io.axiam.sdk.AxiamClient) -> Unit>>(
+        Triple("/health", """{"profile":"p","status":"ok"}""") { c -> c.management().platform().health(); Unit },
+        Triple("/ready", """{"database":"ok","status":"ok"}""") { c -> c.management().platform().ready(); Unit },
+        Triple("/api/v1/auth/account/delete/cancel", "") { c -> c.management().privacy().cancelDelete("t1") },
+    )
+
+    private fun fresh() =
+        io.axiam.sdk.AxiamClient.builder(server.url("/").toString().trimEnd('/'), TENANT_SLUG).build()
+
+    /** §27.4 rule 1: three operations need no session, before a sign-in and after a logout. */
+    @Test
+    fun `health, ready and cancel delete need no session`() {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<okhttp3.mockwebserver.RecordedRequest>()
+        var status = 200
+        var body = ""
+        fresh().use { never ->
+            fresh().use { out ->
+                mount("POST", "/api/v1/auth/logout", 204, "")
+                kotlinx.coroutines.runBlocking { login(out); out.logout() }
+                server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                    override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                        seen.add(request)
+                        return okhttp3.mockwebserver.MockResponse().setResponseCode(status).setBody(body)
+                    }
+                }
+                for (c in listOf(never, out)) {
+                    for ((path, answer, call) in sessionless) {
+                        status = 200
+                        body = answer
+                        seen.clear()
+                        kotlinx.coroutines.runBlocking { call(c) }
+                        assertEquals(listOf(path), seen.map { it.requestUrl!!.encodedPath })
+                        assertEquals(null, seen[0].getHeader("Authorization"))
+                        assertEquals(null, seen[0].getHeader("Cookie"))
+                        // A 401 starts no refresh.
+                        status = 401
+                        seen.clear()
+                        assertThrows(io.axiam.sdk.errors.AuthError::class.java) {
+                            kotlinx.coroutines.runBlocking { call(c) }
+                        }
+                        assertEquals(listOf(path), seen.map { it.requestUrl!!.encodedPath })
+                    }
+                    seen.clear()
+                    assertThrows(io.axiam.sdk.errors.AuthError::class.java) {
+                        kotlinx.coroutines.runBlocking { c.management().serviceAccounts().get(EXAMPLE_ID) }
+                    }
+                    assertEquals(0, seen.size)
+                }
+            }
+        }
+        val closed = fresh().also { it.close() }
+        seen.clear()
+        for ((_, _, call) in sessionless) {
+            assertThrows(RuntimeException::class.java) { kotlinx.coroutines.runBlocking { call(closed) } }
+        }
+        assertEquals(0, seen.size)
+    }
+
     /** §16.2: cancel_delete spends a single-use token, so it is sent once. */
     @Test
     fun `cancel delete is sent once`() {

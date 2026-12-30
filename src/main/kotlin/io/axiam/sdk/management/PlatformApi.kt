@@ -27,6 +27,8 @@ class PlatformApi internal constructor(
      *
      * Issues `GET /health`.
      *
+     * Needs no session.
+     *
      * @return the server response
      */
     suspend fun health(): HealthResponse {
@@ -36,12 +38,15 @@ class PlatformApi internal constructor(
             method = "GET",
             pathTemplate = "/health",
             path = path,
+            authenticated = false,
         )
         return ManagementSupport.decode("platform.health", HealthResponse.serializer(), node)
     }
 
     /**
      * Issues `GET /ready`.
+     *
+     * Needs no session.
      *
      * @return the server response
      */
@@ -52,6 +57,7 @@ class PlatformApi internal constructor(
             method = "GET",
             pathTemplate = "/ready",
             path = path,
+            authenticated = false,
         )
         return ManagementSupport.decode("platform.ready", ReadyResponse.serializer(), node)
     }

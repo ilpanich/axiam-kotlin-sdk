@@ -1660,6 +1660,8 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         if canonical == "privacy.download_export":
             text += (" The link works once: it is never retried, and if the answer is lost a new "
                      "export has to be requested.")
+    if op.get("authenticated") is False:
+        text += "\n\nNeeds no session."
     lines = kdoc(text, "    ", tags)
     signature = ", ".join(f"{p['name']}: {p['type']}" for p in params)
     declared = "" if ret == "Unit" else f": {ret}"
@@ -1715,6 +1717,8 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
     lines.append(f'            method = "{op["method"]}",')
     lines.append(f'            pathTemplate = "{op["path"]}",')
     lines.append(f"            path = path{query_arg}{body_arg},")
+    if op.get("authenticated") is False:
+        lines.append("            authenticated = false,")
     lines.append("        )")
 
     if shape == "page":

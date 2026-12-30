@@ -80,6 +80,7 @@ class ManagementTransport internal constructor(
      *     For an operation whose body is optional on the wire (the `untyped` step-up body
      *     of `users.delete_mfa_method` / `users.reset_mfa`, CONTRACT §27.16 (d)): an empty
      *     body labelled `application/json` is a malformed JSON body there, not an absent one.
+     * @param authenticated `false` for an operation that needs no session (§27.4 rule 1)
      * @param accepted run when a write is answered with a success, before its body is read
      * @return the parsed response body, or `null` for a 204 or an empty body
      */
@@ -92,9 +93,10 @@ class ManagementTransport internal constructor(
         body: String? = null,
         untypedWhenEmpty: Boolean = false,
         accepted: () -> Unit = {},
+        authenticated: Boolean = true,
     ): JsonElement? {
         ensureOpen()
-        requireSession(operation)
+        val anonymous = withoutSession(operation, authenticated)
 
         // §27.4 rule 8: every GET here is read-only and retry-eligible under
         // §16.2; every POST, PUT, PATCH and DELETE is not — including the ones
@@ -105,7 +107,7 @@ class ManagementTransport internal constructor(
         val tag = coroutineContext[OperationPin]?.tag(sessionState)
             ?: SessionTag(sessionState.sessionGeneration(), true)
         if (method != "GET") {
-            return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty, tag, http) {
+            return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty, tag, http, anonymous) {
                 accepted()
                 readBody(operation, it)
             }
@@ -119,7 +121,7 @@ class ManagementTransport internal constructor(
             retryable = { it !is ValidationError },
         ) { n ->
             val sent = if (n == 1) tag else SessionTag(tag.generation, true)
-            attempt(operation, method, pathTemplate, path, query, body, n, untypedWhenEmpty, sent, http) {
+            attempt(operation, method, pathTemplate, path, query, body, n, untypedWhenEmpty, sent, http, anonymous) {
                 readBody(operation, it)
             }
         }
@@ -159,12 +161,13 @@ class ManagementTransport internal constructor(
         pathTemplate: String,
         path: String,
         query: Map<String, String?>,
+        authenticated: Boolean = true,
     ) {
         ensureOpen()
-        requireSession(operation)
+        val anonymous = withoutSession(operation, authenticated)
         val tag = coroutineContext[OperationPin]?.tag(sessionState)
             ?: SessionTag(sessionState.sessionGeneration(), true)
-        attempt(operation, method, pathTemplate, path, query, null, 1, false, tag, onceHttp) {
+        attempt(operation, method, pathTemplate, path, query, null, 1, false, tag, onceHttp, anonymous) {
             readBody(operation, it)
         }
     }
@@ -181,6 +184,18 @@ class ManagementTransport internal constructor(
                 if (answer.code == 503) answer.newBuilder().removeHeader("Retry-After").build() else answer
             }
             .build()
+    }
+
+    /**
+     * §27.4 rule 1: whether this call goes out with no session credential. Only an operation the
+     * registry marks `authenticated: false` may; every other one is refused without a session.
+     */
+    private fun withoutSession(operation: String, authenticated: Boolean): Boolean {
+        if (!authenticated && sessionState.refreshableAccessToken() == null && sessionState.deviceToken() == null) {
+            return true
+        }
+        if (authenticated) requireSession(operation)
+        return false
     }
 
     /**
@@ -217,6 +232,7 @@ class ManagementTransport internal constructor(
         untypedWhenEmpty: Boolean,
         session: SessionTag,
         client: OkHttpClient,
+        anonymous: Boolean = false,
         read: (Response) -> T,
     ): T {
         val url = (baseUrl + path).toHttpUrlOrNull()?.newBuilder()
@@ -230,6 +246,8 @@ class ManagementTransport internal constructor(
         }
 
         val request = Request.Builder().url(url.build()).tag(SessionTag::class.java, session)
+        // Neither bearer nor cookie, and so no refresh on a 401.
+        if (anonymous) request.header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
         // §5.2 rule 1: every §27 management request carries the acting tenant
         // when this handle has one, beside §5's X-Tenant-ID (already added by
         // AuthHeaderInterceptor on the shared httpClient).

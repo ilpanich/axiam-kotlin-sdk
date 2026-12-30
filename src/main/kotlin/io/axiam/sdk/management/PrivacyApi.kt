@@ -116,6 +116,8 @@ class PrivacyApi internal constructor(
      *
      * Issues `GET /api/v1/auth/account/delete/cancel`.
      *
+     * Needs no session.
+     *
      * @param token the required token query parameter
      */
     suspend fun cancelDelete(token: String) {
@@ -126,6 +128,7 @@ class PrivacyApi internal constructor(
             method = "GET",
             pathTemplate = "/api/v1/auth/account/delete/cancel",
             path = path, query = query,
+            authenticated = false,
         )
     }
 
