@@ -3605,7 +3605,8 @@ class AxiamClient private constructor(
         return try {
             Json.parseToJsonElement(text).jsonObject
         } catch (e: Exception) {
-            throw NetworkError("failed to parse response body: ${e.message}", e)
+            // The parser's own message quotes the answer, which may hold a token.
+            throw NetworkError("failed to parse response body", IOException(e.javaClass.simpleName))
         }
     }
 

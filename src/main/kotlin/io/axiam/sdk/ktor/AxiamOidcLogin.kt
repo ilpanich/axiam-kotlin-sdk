@@ -381,7 +381,7 @@ internal suspend fun completeOidcLogin(
         // that cannot be proven is a failed login.
         // The reason is the operator's: the browser learns only that the login failed.
         java.util.logging.Logger.getLogger("io.axiam.sdk.ktor.AxiamOidcLogin")
-            .fine("axiam_sdk.guard: the OIDC login could not be verified: ${e.message}")
+            .fine("axiam_sdk.guard: the OIDC login could not be verified: ${e.message?.replace(Regex("\\p{Cntrl}"), "?")}")
         return OidcLoginOutcome.Error(HttpStatusCode.Unauthorized, "authentication_failed", "the login could not be verified")
     }
 

@@ -266,6 +266,36 @@ class OidcLoginBindingTest {
         assertEquals("""{"error":"authentication_failed","message":"access_denied"}""", known.bodyAsText())
     }
 
+    /** The token endpoint's text goes to the log: a line break in it must not forge a line. */
+    @Test
+    fun `the logged reason of a failed exchange holds no control character`() = testApplication {
+        val messages = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val logger = java.util.logging.Logger.getLogger("io.axiam.sdk.ktor.AxiamOidcLogin")
+        val handler = object : java.util.logging.Handler() {
+            override fun publish(record: java.util.logging.LogRecord) { messages += record.message }
+            override fun flush() {}
+            override fun close() {}
+        }
+        val level = logger.level
+        logger.level = java.util.logging.Level.FINE
+        logger.addHandler(handler)
+        try {
+            dispatcher.on("/oauth2/token") {
+                MockResponse().setResponseCode(400).addHeader("Content-Type", "application/json")
+                    .setBody("""{"error":"invalid_grant","error_description":"a\nFORGED line"}""")
+            }
+            mount(axiam(), MemoryOidcStateStore())
+            val browser = noRedirects(client)
+            val login = login(browser)
+            callback(browser, login.state, login.cookie())
+        } finally {
+            logger.removeHandler(handler)
+            logger.level = level
+        }
+        assertTrue(messages.any { it.contains("FORGED") }, messages.toString())
+        assertTrue(messages.none { it.contains('\n') }, messages.toString())
+    }
+
     @Test
     fun `every other callback error clears the cookie too`() = testApplication {
         mount(axiam(), MemoryOidcStateStore())
