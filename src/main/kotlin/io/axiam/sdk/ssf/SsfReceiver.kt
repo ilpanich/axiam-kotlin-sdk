@@ -1,5 +1,6 @@
 package io.axiam.sdk.ssf
 
+import io.axiam.sdk.internal.readText
 import com.nimbusds.jose.JWSObject
 import com.nimbusds.jose.crypto.Ed25519Verifier
 import com.nimbusds.jose.jwk.Curve
@@ -474,7 +475,7 @@ class SsfReceiver private constructor(
             if (!response.isSuccessful) {
                 throw NetworkError("ssf.jwks: the JWKS fetch failed (HTTP ${response.code})")
             }
-            val text = response.body?.string().orEmpty()
+            val text = response.readText("ssf.jwks")
             return try {
                 Jwks.usableKeys(requireNotNull(Jwks.entries(text)) { "no keys array" })
             } catch (e: Exception) {
@@ -551,7 +552,7 @@ class SsfReceiver private constructor(
     }
 
     private fun parseObject(response: Response, operation: String): JsonObject {
-        val text = response.body?.string().orEmpty()
+        val text = response.readText(operation)
         return try {
             Json.parseToJsonElement(text).jsonObject
         } catch (e: Exception) {

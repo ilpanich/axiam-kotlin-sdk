@@ -1729,9 +1729,11 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         decoded = f'ManagementSupport.decode("{canonical}", {ret}.serializer(), node)'
         if canonical == "service_accounts.rotate_secret":
             # §12.1: the server stops accepting the account's tokens (AXIAM 1.9.0).
-            lines.append(f"        val result = {decoded}")
-            lines.append("        transport.session().dropDeviceTokenOf(saId.toString())")
-            lines.append("        return result")
+            # Dropped on the success status: an answer that cannot be read rotated the secret too.
+            i = max(n for n, text in enumerate(lines) if "val node = transport.send(" in text)
+            close = next(n for n in range(i, len(lines)) if lines[n].strip() == ")")
+            lines.insert(close, "            accepted = { transport.session().dropDeviceTokenOf(saId.toString()) },")
+            lines.append(f"        return {decoded}")
         else:
             lines.append(f'        return ManagementSupport.decode('
                          f'"{canonical}", {ret}.serializer(), node)')

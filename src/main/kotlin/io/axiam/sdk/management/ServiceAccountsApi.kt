@@ -160,10 +160,9 @@ class ServiceAccountsApi internal constructor(
             method = "POST",
             pathTemplate = "/api/v1/service-accounts/{sa_id}/rotate-secret",
             path = path,
+            accepted = { transport.session().dropDeviceTokenOf(saId.toString()) },
         )
-        val result = ManagementSupport.decode("service_accounts.rotate_secret", RotateSecretResponse.serializer(), node)
-        transport.session().dropDeviceTokenOf(saId.toString())
-        return result
+        return ManagementSupport.decode("service_accounts.rotate_secret", RotateSecretResponse.serializer(), node)
     }
 
     /**

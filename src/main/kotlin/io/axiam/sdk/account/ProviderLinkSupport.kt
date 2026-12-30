@@ -1,5 +1,6 @@
 package io.axiam.sdk.account
 
+import io.axiam.sdk.internal.readText
 import io.axiam.sdk.Sensitive
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.ConflictError
@@ -264,7 +265,7 @@ internal class ProviderLinkSupport(
     }
 
     private fun readObject(operation: String, response: Response): JsonObject {
-        val text = response.body?.string().orEmpty()
+        val text = response.readText(operation)
         return try {
             Json.parseToJsonElement(text) as JsonObject
         } catch (_: Exception) {

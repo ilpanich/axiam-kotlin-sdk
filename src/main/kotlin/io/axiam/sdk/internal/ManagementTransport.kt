@@ -80,6 +80,7 @@ class ManagementTransport internal constructor(
      *     For an operation whose body is optional on the wire (the `untyped` step-up body
      *     of `users.delete_mfa_method` / `users.reset_mfa`, CONTRACT §27.16 (d)): an empty
      *     body labelled `application/json` is a malformed JSON body there, not an absent one.
+     * @param accepted run when a write is answered with a success, before its body is read
      * @return the parsed response body, or `null` for a 204 or an empty body
      */
     suspend fun send(
@@ -90,6 +91,7 @@ class ManagementTransport internal constructor(
         query: Map<String, String?> = emptyMap(),
         body: String? = null,
         untypedWhenEmpty: Boolean = false,
+        accepted: () -> Unit = {},
     ): JsonElement? {
         ensureOpen()
         requireSession(operation)
@@ -104,6 +106,7 @@ class ManagementTransport internal constructor(
             ?: SessionTag(sessionState.sessionGeneration(), true)
         if (method != "GET") {
             return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty, tag, http) {
+                accepted()
                 readBody(operation, it)
             }
         }
@@ -326,8 +329,8 @@ class ManagementTransport internal constructor(
 
     private fun readBody(operation: String, response: Response): JsonElement? {
         if (response.code == 204) return null
-        val text = response.body?.string()
-        if (text.isNullOrBlank()) return null
+        val text = response.readText(operation)
+        if (text.isBlank()) return null
         return try {
             Json.parseToJsonElement(text)
         } catch (e: Exception) {

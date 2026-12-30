@@ -193,6 +193,38 @@ class Contract176Test : ManagementTestBase() {
         assertEquals(1, sent.get())
     }
 
+    /** §2: a transfer that breaks off is a NetworkError, and a management GET is retried (§16). */
+    @Test
+    fun `an answer that breaks off is a NetworkError`() {
+        val secret = "s3cr3t-${UUID.randomUUID()}"
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        val quick = io.axiam.sdk.AxiamClient.builder(server.url("/").toString().trimEnd('/'), TENANT_SLUG).build()
+        quick.use {
+            kotlinx.coroutines.runBlocking { login(quick) }
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    sent.incrementAndGet()
+                    return okhttp3.mockwebserver.MockResponse().setBody("""{"half":"$secret of a long answer"}""")
+                        .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                }
+            }
+            fun broken(requests: Int, call: suspend () -> Unit) {
+                sent.set(0)
+                val failure = assertThrows(NetworkError::class.java) { kotlinx.coroutines.runBlocking { call() } }
+                assertEquals(requests, sent.get())
+                assertFalse(failure.stackTraceToString().contains(secret))
+            }
+            broken(3) { quick.management().serviceAccounts().get(EXAMPLE_ID) }
+            broken(1) { quick.management().privacy().cancelDelete("t1") }
+            broken(1) { quick.management().serviceAccounts().rotateSecret(EXAMPLE_ID) }
+            broken(1) { quick.login("a@example.test", UUID.randomUUID().toString()) }
+            val failure = assertThrows(NetworkError::class.java) {
+                kotlinx.coroutines.runBlocking { quick.oidcDiscover() }
+            }
+            assertFalse(failure.stackTraceToString().contains(secret))
+        }
+    }
+
     /** A broker URL holds a password: no error and no cause repeats it. */
     @Test
     fun `no broker url reaches an error`() {

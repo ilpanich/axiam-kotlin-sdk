@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `management-registry.json` and `proto/`; 216 operations in 30 namespaces. The new operations need
   AXIAM 1.9.0 or later.
   **Upgrade note:** several records gain a property, so positional construction needs it
-  (`AccountLockReport` gains `addressHistory` first among them); recompile code built against 1.8.0.
+  (`AccountLockReport` gains `addressHistory` first among them, and `WebauthnCredential` gains
+  `algorithm`, which changes its constructor and `copy`); recompile code built against 1.8.0.
 
 ### Added: contract 1.76
 
@@ -38,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Path parameters that are text (an e-mail template kind among them) are generated as `String` and
   stay in their own segment: `""`, `"."` and `".."` are refused before any request, also by
   `SsfReceiver.poll` and the UMA resource calls.
+- A transfer that breaks off is a `NetworkError` (a management `GET` is retried), no longer a raw
+  `java.net.ProtocolException`.
 - `serviceAccounts().rotateSecret` drops the `authenticateDevice()` token of the account it rotates.
 - The OIDC callback no longer puts the token endpoint's message, the link's `error_description`, or
   an `error` that is not an RFC 6749 code into the `401` body; a failed fetch of the signing keys is
