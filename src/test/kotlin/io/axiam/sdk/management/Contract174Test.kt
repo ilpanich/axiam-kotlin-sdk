@@ -93,7 +93,7 @@ class Contract174Test : ManagementTestBase() {
     fun `delete_mfa_method with a password sends exactly the one-key body`() = runBlocking {
         val password = Redaction.randomHex()
         val route = mount("DELETE", "/api/v1/users/$userId/mfa-methods/$groupId", 204, "")
-        client.management().users().deleteMfaMethod(userId, groupId, Sensitive.of(password))
+        client.management().users().deleteMfaMethod(userId, groupId.toString(), Sensitive.of(password))
         assertEquals(1, route.last().keys().size)
         assertTrue("current_password" in route.last().keys())
         assertEquals(password, route.last().json()["current_password"]!!.jsonPrimitive.content)
@@ -103,8 +103,8 @@ class Contract174Test : ManagementTestBase() {
     @Test
     fun `delete_mfa_method without a password sends no body and no content type`() = runBlocking {
         val route = mount("DELETE", "/api/v1/users/$userId/mfa-methods/$groupId", 204, "")
-        client.management().users().deleteMfaMethod(userId, groupId)
-        client.management().users().deleteMfaMethod(userId, groupId, null)
+        client.management().users().deleteMfaMethod(userId, groupId.toString())
+        client.management().users().deleteMfaMethod(userId, groupId.toString(), null)
         for (request in route.requests) {
             assertEquals("", request.body)
             assertNull(request.headers["Content-Type"], "a bodiless step-up op declares no content type")
@@ -228,11 +228,11 @@ class Contract174Test : ManagementTestBase() {
         assertEquals(AccountLockReportStatus.OPEN, page.items.single().status)
     }
 
-    // ---- §27.1: the registry is 207 operations -------------------------
+    // ---- §27.1: the registry is 216 operations -------------------------
 
     @Test
-    fun `the vendored registry declares 207 operations`() {
-        assertEquals(207, expectedSurface().size)
+    fun `the vendored registry declares 216 operations`() {
+        assertEquals(216, expectedSurface().size)
     }
 
     // ---- §5.2 rule 4: mfaConfirm and webauthnRegisterFinish -----------

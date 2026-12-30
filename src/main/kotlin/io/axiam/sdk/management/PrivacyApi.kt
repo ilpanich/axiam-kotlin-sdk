@@ -56,8 +56,8 @@ class PrivacyApi internal constructor(
      *
      * @param token the token to address
      */
-    suspend fun downloadExport(token: UUID) {
-        val path = "/api/v1/account/export/${token}"
+    suspend fun downloadExport(token: String) {
+        val path = "/api/v1/account/export/${ManagementSupport.pathSegment("privacy.download_export", "token", token)}"
         transport.send(
             operation = "privacy.download_export",
             method = "GET",
@@ -65,6 +65,19 @@ class PrivacyApi internal constructor(
             path = path,
         )
     }
+
+    /**
+     * [downloadExport] for a `token` that is a UUID. The server takes text here, and a value of
+     * its own need not be one.
+     *
+     * @param token the token to address
+     */
+    @Deprecated(
+        message = "token is text on the server; pass a String",
+        replaceWith = ReplaceWith("downloadExport(token.toString())"),
+        level = DeprecationLevel.WARNING,
+    )
+    suspend fun downloadExport(token: UUID): Unit = downloadExport(token.toString())
 
     /**
      * Initiates Art. 17 erasure: immediately disables the account, revokes all sessions, emails a
@@ -210,8 +223,8 @@ class PrivacyApi internal constructor(
      *
      * @param clientId the client id to address
      */
-    suspend fun withdrawScopeConsent(clientId: UUID) {
-        val path = "/api/v1/account/consents/oidc-scopes/${clientId}"
+    suspend fun withdrawScopeConsent(clientId: String) {
+        val path = "/api/v1/account/consents/oidc-scopes/${ManagementSupport.pathSegment("privacy.withdraw_scope_consent", "client_id", clientId)}"
         transport.send(
             operation = "privacy.withdraw_scope_consent",
             method = "DELETE",
@@ -219,4 +232,17 @@ class PrivacyApi internal constructor(
             path = path,
         )
     }
+
+    /**
+     * [withdrawScopeConsent] for a `clientId` that is a UUID. The server takes text here, and a
+     * value of its own need not be one.
+     *
+     * @param clientId the client id to address
+     */
+    @Deprecated(
+        message = "clientId is text on the server; pass a String",
+        replaceWith = ReplaceWith("withdrawScopeConsent(clientId.toString())"),
+        level = DeprecationLevel.WARNING,
+    )
+    suspend fun withdrawScopeConsent(clientId: UUID): Unit = withdrawScopeConsent(clientId.toString())
 }

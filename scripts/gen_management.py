@@ -1516,7 +1516,7 @@ def operation_params(namespace: str, opname: str, op: dict[str, Any]) -> list[di
             continue
         declared = next((p for p in op.get("path_params", [])
                          if isinstance(p, dict) and p.get("name") == param), {})
-        string = declared.get("format") == "string" and RELEASED_AS_UUID.get(f"{namespace}.{opname}") != param
+        string = declared.get("format") == "string"
         params.append({
             "name": prop(param),
             "type": "String" if string else "UUID",
@@ -1730,9 +1730,9 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
             "account the server answers `400` without one (§5.2 rule 4).",
             "    ", [f"@param {p['name'].strip('`')} {p['doc']}" for p in lead]))
         lines.append(f"    suspend fun {prop(opname)}({sig}): {ret} = {prop(opname)}({call})")
-        if False:
+        if canonical in RELEASED_AS_UUID:
             lines.extend(emit_uuid_variant(canonical, prop(opname), lead, ret))
-    if False:
+    if canonical in RELEASED_AS_UUID:
         lines.extend(emit_uuid_variant(canonical, prop(opname), params, ret))
     if op["paginated"]:
         lead = [p for p in params if p["name"] != "page"]
