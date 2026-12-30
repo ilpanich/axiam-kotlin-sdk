@@ -233,6 +233,39 @@ class OidcLoginBindingTest {
         assertEquals(HttpStatusCode.Unauthorized, replay.status)
     }
 
+    /** The exchange fails with the server's own words; the browser is not told them. */
+    @Test
+    fun `a failed exchange tells the browser nothing of the reason`() = testApplication {
+        dispatcher.on("/oauth2/token") {
+            MockResponse().setResponseCode(400).addHeader("Content-Type", "application/json")
+                .setBody("""{"error":"invalid_grant","error_description":"internal-host-9 says no"}""")
+        }
+        mount(axiam(), MemoryOidcStateStore())
+        val client = noRedirects(client)
+        val login = login(client)
+        val response = callback(client, login.state, login.cookie())
+        assertEquals(HttpStatusCode.Unauthorized, response.status)
+        assertEquals(
+            """{"error":"authentication_failed","message":"the login could not be verified"}""",
+            response.bodyAsText(),
+        )
+    }
+
+    /** §12.8 rule 6: anybody can write this link, so nothing of it is repeated but a known code. */
+    @Test
+    fun `a callback error repeats only a known code`() = testApplication {
+        mount(axiam(), MemoryOidcStateStore())
+        val client = noRedirects(client)
+        val unknown = client.get("/callback?error=x&error_description=call+this+number")
+        assertEquals(HttpStatusCode.Unauthorized, unknown.status)
+        assertEquals(
+            """{"error":"authentication_failed","message":"the authorization server refused the login"}""",
+            unknown.bodyAsText(),
+        )
+        val known = client.get("/callback?error=access_denied&error_description=call+this+number")
+        assertEquals("""{"error":"authentication_failed","message":"access_denied"}""", known.bodyAsText())
+    }
+
     @Test
     fun `every other callback error clears the cookie too`() = testApplication {
         mount(axiam(), MemoryOidcStateStore())

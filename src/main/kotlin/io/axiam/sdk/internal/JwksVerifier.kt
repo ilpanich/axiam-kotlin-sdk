@@ -507,7 +507,8 @@ class JwksVerifier private constructor(
                             cached = Cached(held.keys, startNanos, r.ttlNanos ?: held.ttlNanos, held.etag)
                         }
                         // A failed refresh never replaces the held keys and never moves the anchor.
-                        Refresh.Failed -> Unit
+                        // A guard only says the token was refused; this is the operator's trace.
+                        Refresh.Failed -> LOG.warning("axiam_sdk.jwks: the signing keys could not be fetched from $jwksUrl")
                     }
                     // The cooldown is stamped from the fetch's own outcome, success or failure.
                     val t = clock()
@@ -641,6 +642,9 @@ class JwksVerifier private constructor(
         jwks.filterIsInstance<OctetKeyPair>().firstOrNull()
 
     companion object {
+        private val LOG: java.util.logging.Logger =
+            java.util.logging.Logger.getLogger(JwksVerifier::class.java.name)
+
         /**
          * Builds a verifier bound to the EXACT [jwksUri] given — no
          * `/oauth2/jwks` path is concatenated.

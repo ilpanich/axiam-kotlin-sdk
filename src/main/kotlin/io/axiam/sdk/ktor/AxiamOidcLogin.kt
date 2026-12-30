@@ -169,7 +169,6 @@ fun Route.axiamOidcLogin(
             state = query["state"],
             code = query["code"],
             idpError = query["error"],
-            idpErrorDescription = query["error_description"],
             // Only the one name the redirect URI selects is read: a `__Host-`
             // cookie on a loopback deployment, or the loopback name on an
             // HTTPS one, is treated as no cookie (§12.8 rule 1 (b)).
@@ -298,6 +297,13 @@ internal suspend fun beginOidcLogin(
     OidcLoginOutcome.Error(HttpStatusCode.ServiceUnavailable, "oidc_unavailable", "could not start the OIDC login flow")
 }
 
+/** The error codes of RFC 6749 §4.1.2.1 and §5.2. */
+private val KNOWN_ERROR_CODES = setOf(
+    "invalid_request", "unauthorized_client", "access_denied", "unsupported_response_type",
+    "invalid_scope", "server_error", "temporarily_unavailable", "invalid_client", "invalid_grant",
+    "unsupported_grant_type",
+)
+
 /**
  * Step 2 — validate the callback, consume the stored state, exchange the
  * code, and hand back the post-login response (CONTRACT.md §12.1
@@ -318,13 +324,15 @@ internal suspend fun completeOidcLogin(
     state: String?,
     code: String?,
     idpError: String?,
-    idpErrorDescription: String?,
     bindingCookie: String?,
     allowReturnTo: ((String) -> Boolean)? = null,
     tenantId: UUID? = null,
 ): OidcLoginOutcome {
     if (!idpError.isNullOrEmpty()) {
-        val message = if (idpErrorDescription.isNullOrEmpty()) idpError else "$idpError: $idpErrorDescription"
+        // §12.8 rule 6: anybody can write this link, so nothing of it is repeated but a known code.
+        java.util.logging.Logger.getLogger("io.axiam.sdk.ktor.AxiamOidcLogin")
+            .fine("axiam_sdk.oidc: authorization error: ${idpError.replace(Regex("\\p{Cntrl}"), "?")}")
+        val message = if (idpError in KNOWN_ERROR_CODES) idpError else "the authorization server refused the login"
         return OidcLoginOutcome.Error(HttpStatusCode.Unauthorized, "authentication_failed", message)
     }
     if (state.isNullOrEmpty() || code.isNullOrEmpty()) {
@@ -371,7 +379,10 @@ internal suspend fun completeOidcLogin(
     } catch (e: AuthError) {
         // Includes OAuthProtocolError and every §12.4 reason code: a login
         // that cannot be proven is a failed login.
-        return OidcLoginOutcome.Error(HttpStatusCode.Unauthorized, "authentication_failed", e.message ?: "token exchange failed")
+        // The reason is the operator's: the browser learns only that the login failed.
+        java.util.logging.Logger.getLogger("io.axiam.sdk.ktor.AxiamOidcLogin")
+            .fine("axiam_sdk.guard: the OIDC login could not be verified: ${e.message}")
+        return OidcLoginOutcome.Error(HttpStatusCode.Unauthorized, "authentication_failed", "the login could not be verified")
     }
 
     onSuccess?.invoke(tokens, entry)
