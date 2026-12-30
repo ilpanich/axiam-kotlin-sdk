@@ -9,6 +9,8 @@ import kotlinx.serialization.Serializable
 /**
  * The MfaMethodResponse schema from the server's OpenAPI document.
  *
+ * @property algorithm The signature algorithm of a passkey or security key (`ES256`, `EdDSA`,
+ *     `RS256`, …; an open set). Absent for TOTP and while unrecorded.
  * @property createdAt the server's created_at field
  * @property lastUsedAt the server's last_used_at field
  * @property methodId the server's method_id field
@@ -17,6 +19,7 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class MfaMethodResponse(
+    @SerialName("algorithm") val algorithm: String? = null,
     @SerialName("created_at") val createdAt: String,
     @SerialName("last_used_at") val lastUsedAt: String? = null,
     @SerialName("method_id") val methodId: String,

@@ -1,5 +1,6 @@
 package io.axiam.sdk.oidc
 
+import io.axiam.sdk.management.ManagementSupport
 import io.axiam.sdk.internal.withTotalDeadline
 import io.axiam.sdk.internal.SignIn
 import io.axiam.sdk.Sensitive
@@ -1733,7 +1734,7 @@ internal class OidcSupport(
     /** `GET /uma2/rreg/resource_set/{id}` — read a resource set (§20.1). */
     suspend fun umaReadResource(pat: Sensitive<String>, resourceId: String): ResourceSet =
         resourceSetFromJson(
-            umaProtectionJson("GET", "$RREG_PATH/$resourceId", pat, null, "uma resource read failed")!!,
+            umaProtectionJson("GET", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, null, "uma resource read failed")!!,
         )
 
     /**
@@ -1751,14 +1752,14 @@ internal class OidcSupport(
     ): ResourceSet =
         resourceSetFromJson(
             umaProtectionJson(
-                "PUT", "$RREG_PATH/$resourceId", pat, umaResourcePayload(resource),
+                "PUT", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, umaResourcePayload(resource),
                 "uma resource update failed",
             )!!,
         )
 
     /** `DELETE /uma2/rreg/resource_set/{id}` — deregister (§20.1). */
     suspend fun umaDeleteResource(pat: Sensitive<String>, resourceId: String) {
-        umaProtectionJson("DELETE", "$RREG_PATH/$resourceId", pat, null, "uma resource delete failed")
+        umaProtectionJson("DELETE", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, null, "uma resource delete failed")
     }
 
     /**

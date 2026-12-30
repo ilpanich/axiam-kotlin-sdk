@@ -48,6 +48,7 @@ fun DirectoryConfig.toInput(): SetDirectoryConfig = SetDirectoryConfig(
     groupNestingDepth = groupNestingDepth,
     jitProvisioning = jitProvisioning,
     kind = kind,
+    linkDeletionGraceDays = linkDeletionGraceDays,
     startTls = startTls,
     syncIntervalSecs = syncIntervalSecs,
     trustAnchorsPem = trustAnchorsPem,

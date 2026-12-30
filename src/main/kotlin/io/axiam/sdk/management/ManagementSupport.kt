@@ -1,5 +1,7 @@
 package io.axiam.sdk.management
 
+import java.io.IOException
+import java.net.URLEncoder
 import io.axiam.sdk.internal.OperationPin
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.ValidationError
@@ -25,6 +27,14 @@ import java.util.UUID
  * here needs to be public, and none of it is API a caller should reach for.
  */
 internal object ManagementSupport {
+
+    /** A string path parameter as exactly one segment; `""`, `"."` and `".."` name another route. */
+    fun pathSegment(operation: String, name: String, value: String): String {
+        if (value == "" || value == "." || value == "..") {
+            throw ValidationError("$operation: $name must not be \"\", \".\" or \"..\"", emptyList())
+        }
+        return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    }
 
     /**
      * Resolves `{org_id}`: the handle's override, else the client's.
@@ -154,7 +164,8 @@ internal object ManagementSupport {
         return try {
             ManagementTransport.READER.decodeFromJsonElement(deserializer, keepRawStrings(deserializer, element))
         } catch (e: Exception) {
-            throw NetworkError("$operation: the server's response did not match: ${e.message}", e)
+            // The decoder's own message quotes the body, which may hold a secret or an address.
+            throw NetworkError("$operation: the server's response did not match", IOException(e.javaClass.simpleName))
         }
     }
 

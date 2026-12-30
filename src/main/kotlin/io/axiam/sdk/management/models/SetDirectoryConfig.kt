@@ -33,6 +33,8 @@ import kotlinx.serialization.Serializable
  * @property groupNestingDepth `0..=10`, default 5.
  * @property jitProvisioning Default false.
  * @property kind Chooses defaults only.
+ * @property linkDeletionGraceDays Days the sign-in links of an account whose entry vanished
+ *     are kept; `0` deletes them at the next full sync run. Defaults to 7.
  * @property startTls Upgrade an `ldap://` connection with StartTLS before any bind.
  * @property syncIntervalSecs `300..=86400`, default 3600.
  * @property trustAnchorsPem At most 16 CA certificates in PEM. Default empty (the public
@@ -55,6 +57,7 @@ data class SetDirectoryConfig(
     @SerialName("group_nesting_depth") val groupNestingDepth: Int? = null,
     @SerialName("jit_provisioning") val jitProvisioning: Boolean? = null,
     @SerialName("kind") val kind: DirectoryKind,
+    @SerialName("link_deletion_grace_days") val linkDeletionGraceDays: Int? = null,
     @SerialName("start_tls") val startTls: Boolean,
     @SerialName("sync_interval_secs") val syncIntervalSecs: Long? = null,
     @SerialName("trust_anchors_pem") val trustAnchorsPem: List<String>? = null,

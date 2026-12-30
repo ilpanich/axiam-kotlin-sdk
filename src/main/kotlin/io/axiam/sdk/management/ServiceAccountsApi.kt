@@ -140,6 +140,11 @@ class ServiceAccountsApi internal constructor(
     }
 
     /**
+     * Issues a new client secret and ends the old one. Every access token the account holds ends
+     * too, within about five seconds, whichever credential it was issued for; a caller that
+     * rotates its own secret has to sign in again. A sign-in within the next two seconds is
+     * answered once those have passed.
+     *
      * Issues `POST /api/v1/service-accounts/{sa_id}/rotate-secret`.
      *
      * Not retried: §27.4 rule 8 makes every write on this surface single-shot, including the ones
@@ -156,7 +161,9 @@ class ServiceAccountsApi internal constructor(
             pathTemplate = "/api/v1/service-accounts/{sa_id}/rotate-secret",
             path = path,
         )
-        return ManagementSupport.decode("service_accounts.rotate_secret", RotateSecretResponse.serializer(), node)
+        val result = ManagementSupport.decode("service_accounts.rotate_secret", RotateSecretResponse.serializer(), node)
+        transport.session().dropDeviceTokenOf(saId.toString())
+        return result
     }
 
     /**

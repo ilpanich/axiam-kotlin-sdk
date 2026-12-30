@@ -4,6 +4,7 @@
 package io.axiam.sdk.management
 
 import io.axiam.sdk.internal.ManagementTransport
+import io.axiam.sdk.management.models.ConsentClientInfo
 import io.axiam.sdk.management.models.ConsentView
 import io.axiam.sdk.management.models.GrantScopeConsent
 import java.util.UUID
@@ -127,6 +128,29 @@ class PrivacyApi internal constructor(
             path = path,
         )
         return ManagementSupport.decodeList("privacy.list_consents", ConsentView.serializer(), node)
+    }
+
+    /**
+     * The client is looked up in the caller's own tenant, so another tenant's client is answered
+     * exactly like an unknown one. A &#91;`ConsoleSignIn`&#93;, like the grant the screen goes on
+     * to record.
+     *
+     * Issues `GET /api/v1/account/consents/oidc-client`.
+     *
+     * @param clientId the required client id query parameter
+     * @param redirectUri the optional redirect uri filter, or null to omit it
+     * @return the server response
+     */
+    suspend fun getOidcConsentClient(clientId: String, redirectUri: String?): ConsentClientInfo {
+        val path = "/api/v1/account/consents/oidc-client"
+        val query = mapOf("client_id" to clientId, "redirect_uri" to redirectUri)
+        val node = transport.send(
+            operation = "privacy.get_oidc_consent_client",
+            method = "GET",
+            pathTemplate = "/api/v1/account/consents/oidc-client",
+            path = path, query = query,
+        )
+        return ManagementSupport.decode("privacy.get_oidc_consent_client", ConsentClientInfo.serializer(), node)
     }
 
     /**

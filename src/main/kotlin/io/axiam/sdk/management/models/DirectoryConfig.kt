@@ -31,6 +31,9 @@ import kotlinx.serialization.Serializable
  * @property id Row identifier.
  * @property jitProvisioning Provision an AXIAM user on first successful directory sign-in.
  * @property kind The kind of directory, which selects defaults.
+ * @property linkDeletionGraceDays Days the sign-in links of an account are kept after the sync
+ *     first found its entry gone. `0`: the next full run deletes them. The account is deactivated
+ *     at once either way.
  * @property startTls Upgrade an `ldap://` connection with StartTLS before any bind.
  * @property syncIntervalSecs Seconds between incremental sync runs.
  * @property tenantId The owning tenant. At most one configuration exists per tenant.
@@ -59,6 +62,7 @@ data class DirectoryConfig(
     @SerialName("id") val id: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("jit_provisioning") val jitProvisioning: Boolean,
     @SerialName("kind") val kind: DirectoryKind,
+    @SerialName("link_deletion_grace_days") val linkDeletionGraceDays: Int? = null,
     @SerialName("start_tls") val startTls: Boolean,
     @SerialName("sync_interval_secs") val syncIntervalSecs: Long,
     @SerialName("tenant_id") val tenantId: @Serializable(with = UuidSerializer::class) UUID,

@@ -32,6 +32,11 @@ class OrganizationsApi internal constructor(
         OrganizationsApi(transport, scope.copy(orgId = orgId))
 
     /**
+     * Lists the caller's own organization. A caller that may create one (a deployment operator
+     * signed in to AXIAM itself, as `POST` requires) is listed every organization. It is a list
+     * only: another organization cannot be opened or changed. `search` narrows either list by
+     * name, slug or ID.
+     *
      * Issues `GET /api/v1/organizations`.
      *
      * Paginated: `total` on the returned page is the size of the WHOLE set, not of this page

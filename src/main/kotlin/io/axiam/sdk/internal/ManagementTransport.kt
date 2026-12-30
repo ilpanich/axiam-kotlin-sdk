@@ -259,7 +259,8 @@ class ManagementTransport internal constructor(
         return try {
             Json.parseToJsonElement(text)
         } catch (e: Exception) {
-            throw NetworkError("$operation: could not parse the server's response: ${e.message}", e)
+            // The parser's own message quotes the body, which may hold a secret or an address.
+            throw NetworkError("$operation: could not parse the server's response", IOException(e.javaClass.simpleName))
         }
     }
 

@@ -217,6 +217,10 @@ class SsfReceiver private constructor(
             "ssf.poll needs an accessTokenProvider (a client-credentials token carrying " +
                 "ssf.manage, CONTRACT.md §32.7)",
         )
+        // OkHttp resolves "." and ".." away, which names another route.
+        if (streamId == "" || streamId == "." || streamId == "..") {
+            throw ValidationError("ssf.poll: stream_id must not be \"\", \".\" or \"..\"", emptyList())
+        }
         // The builder already refused a base URL that does not parse.
         val url = client.baseUrl().toHttpUrl().newBuilder()
             .addPathSegment("ssf").addPathSegment("v1").addPathSegment("poll").addPathSegment(streamId)

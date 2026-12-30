@@ -35,6 +35,8 @@ import kotlinx.serialization.Serializable
  * @property groupNestingDepth See &#91;`SetDirectoryConfig::group_nesting_depth`&#93;.
  * @property jitProvisioning See &#91;`SetDirectoryConfig::jit_provisioning`&#93;.
  * @property kind the server's kind field
+ * @property linkDeletionGraceDays See
+ *     &#91;`SetDirectoryConfig::link_deletion_grace_days`&#93;.
  * @property startTls See &#91;`SetDirectoryConfig::start_tls`&#93;.
  * @property syncIntervalSecs See &#91;`SetDirectoryConfig::sync_interval_secs`&#93;.
  * @property trustAnchorsPem Replaces the whole list when present.
@@ -55,6 +57,7 @@ data class UpdateDirectoryConfig(
     @SerialName("group_nesting_depth") val groupNestingDepth: Int? = null,
     @SerialName("jit_provisioning") val jitProvisioning: Boolean? = null,
     @SerialName("kind") val kind: DirectoryKind? = null,
+    @SerialName("link_deletion_grace_days") val linkDeletionGraceDays: Int? = null,
     @SerialName("start_tls") val startTls: Boolean? = null,
     @SerialName("sync_interval_secs") val syncIntervalSecs: Long? = null,
     @SerialName("trust_anchors_pem") val trustAnchorsPem: List<String>? = null,

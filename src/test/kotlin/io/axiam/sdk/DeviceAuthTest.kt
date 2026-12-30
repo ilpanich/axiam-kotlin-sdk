@@ -267,6 +267,21 @@ class DeviceAuthTest {
      * treated as refreshable.
      */
     @Test
+    fun `rotating the signed-in account's secret drops its token`() {
+        val account = UUID.randomUUID()
+        val token = TestSupport.fakeJwt(sub = account.toString())
+        mountDeviceLogin(token)
+        mount("POST", "/api/v1/service-accounts/$account/rotate-secret", 200, """{"client_secret":"${UUID.randomUUID()}"}""")
+        mount("GET", "/api/v1/groups", 200, """{"items":[],"total":0,"offset":0,"limit":50}""")
+        val client = deviceClient()
+        runBlocking { client.authenticateDevice() }
+        runBlocking { client.management().serviceAccounts().rotateSecret(account) }
+
+        assertThrows(AuthError::class.java) { runBlocking { client.groups.list(PageRequest(limit = 50)) } }
+        assertTrue(requestsTo("/api/v1/groups").isEmpty(), "the ended token is not sent again")
+    }
+
+    @Test
     fun `a later 401 on the device token does not refresh`() {
         mountDeviceLogin(deviceTokenJwt())
         routes["POST /api/v1/auth/refresh"] = TestSupport.loginOkResponse()

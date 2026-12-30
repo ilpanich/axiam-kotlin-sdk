@@ -706,6 +706,15 @@ class AxiamClient private constructor(
         get() = management().emailConfig()
 
     /**
+     * The email_templates operations.
+     *
+     * Acquiring the handle performs no I/O (§27.2 rule 1). The same handle as
+     * `management().emailTemplates()` (§27.2 rule 4).
+     */
+    val emailTemplates: io.axiam.sdk.management.EmailTemplatesApi
+        get() = management().emailTemplates()
+
+    /**
      * The settings operations.
      *
      * Acquiring the handle performs no I/O (§27.2 rule 1). The same handle as
@@ -2423,6 +2432,7 @@ class AxiamClient private constructor(
                 credentialType = wire.str("credential_type"),
                 createdAt = wire.str("created_at"),
                 lastUsedAt = wire["last_used_at"]?.jsonPrimitive?.contentOrNull,
+                algorithm = wire["algorithm"]?.jsonPrimitive?.contentOrNull,
             )
         }
     }
