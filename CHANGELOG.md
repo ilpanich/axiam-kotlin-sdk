@@ -11,7 +11,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Re-vendored `openapi.json` and `management-registry.json`. The spec gains the browser-only
   `POST /oauth2/authorize/logout`, AXIAM's own sign-out confirmation, which no SDK operation calls.
-  The SDK's API and `CONTRACT.md` (1.75) are unchanged.
+  The SDK's API is unchanged by this.
+- **Contract 1.76** (§34.20). Re-vendored `CONTRACT.md`, `openapi.json`,
+  `management-registry.json` and `proto/`; 216 operations in 30 namespaces. The new operations need
+  AXIAM 1.9.0 or later.
+  **Upgrade note:** several records gain a property, so positional construction needs it
+  (`AccountLockReport` gains `addressHistory` first among them); recompile code built against 1.8.0.
+
+### Added: contract 1.76
+
+- `emailTemplates` (8 operations) and `privacy().getOidcConsentClient`.
+- `tokensValidAfter`, `AccountLockReport.addressHistory` (empty when the server sends none),
+  `linkDeletionGraceDays` (carried by `toInput` of a directory configuration) and `algorithm` on MFA
+  methods, enrolled WebAuthn credentials and compliance report entries.
+- `privacy().downloadExport`, `privacy().withdrawScopeConsent` and `users().deleteMfaMethod` take
+  the token, client id and method id as `String`, which is what the server takes (a TOTP method is
+  `totp`, a client id can be a URL).
+  **Upgrade note:** the `UUID` forms are deprecated; pass `id.toString()`. An untyped function
+  reference to one of these names is now ambiguous.
+
+### Fixed
+
+- Path parameters that are text (an e-mail template kind among them) are generated as `String` and
+  stay in their own segment: `""`, `"."` and `".."` are refused before any request, also by
+  `SsfReceiver.poll` and the UMA resource calls.
+- `serviceAccounts().rotateSecret` drops the `authenticateDevice()` token of the account it rotates.
+- The OIDC callback no longer puts the token endpoint's message, the link's `error_description`, or
+  an `error` that is not an RFC 6749 code into the `401` body; a failed fetch of the signing keys is
+  logged as a warning.
+- `AccountLockReport` and `AddressChange` leave e-mail addresses out of `toString()`.
+- A management answer that does not decode no longer quotes any of itself in the error.
+- A manifest role rebind cancelled while the unassign was refused no longer assigns the previous
+  binding again; a `409` to a restore after an unanswered unassign is logged, and a binding that may
+  be lost is logged.
+- `plan` and `apply` of one client now wait for each other: a second run that overlapped a role
+  rebind could create the binding again without its `tenant_scope`.
 ### Fixed: a resource id is accepted in its canonical form only
 
 - `requireAccess` and `@AxiamRequireAccess` take a resource id in the 36-character UUID form only.

@@ -31,7 +31,10 @@ Source: [ilpanich/axiam-kotlin-sdk](https://github.com/ilpanich/axiam-kotlin-sdk
 
 ## Contract conformance
 
-This SDK conforms to **contract 1.75**: CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
+This SDK conforms to **contract 1.76** (§34.20): the management surface is 216 operations in
+30 namespaces, and the new operations need AXIAM 1.9.0 or later. Against AXIAM 1.9.0,
+`serviceAccounts.rotateSecret` also ends the `authenticateDevice()` token of that account, so the
+SDK drops it. It covers CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
 `validateToken`/`introspectToken` declined — gRPC-only, and this SDK ships no gRPC transport; see
 [Scope of this SDK (v1)](#scope-of-this-sdk-v1) below), §9–§13 and §12.7, §14, §15, §17, §19,
 §20, §21, §22, §23, §24, §25, §26, §27, §28 (including §6.1 mTLS), and §28.12, §29, §30, §31, §32,
@@ -59,7 +62,7 @@ older one, which does not have what is new:
 **Contract 1.74 — security audit 2026-12-16 remediation (§34.18).** Re-vendored `CONTRACT.md`,
 `openapi.json` and `management-registry.json` (206 operations in 29 namespaces) and regenerated the §27 layer.
 (a) own-account step-up (§5.2 rule 4): `users.update` carries `UpdateUserRequest.currentPassword`
-(`Sensitive<String>`); `users().deleteMfaMethod(userId, methodId, currentPassword)` and
+(`Sensitive<String>`); `users().deleteMfaMethod(userId, methodId, currentPassword)` (`methodId` is text) and
 `users().resetMfa(userId, currentPassword)` send exactly `{"current_password": …}` when a password is given and
 no body and no `Content-Type` when it is `null` (the pre-1.74 overloads are kept); `mfaConfirm(totpCode,
 currentPassword)` and `webauthnRegisterFinish(…, currentPassword)` add an optional password, omitted from the body
@@ -369,7 +372,7 @@ from `axiam` (contract 1.71) at `656b055` (`proto/` unchanged since 1.62; spec d
 `sha256:b405dda9…13639`), and the §27 surface is generated from them. See
 [MCP resource-server helpers](#mcp-resource-server-helpers-ioaxiamsdkmcp-28-opt-in) below for §28.
 
-**§27 is the Management API** — all 207 operations across 29 namespaces, with the §27.6 declarative
+**§27 is the Management API** — all 216 operations across 30 namespaces, with the §27.6 declarative
 layer (and, from contract 1.62, its `network` section). See [Management API](#management-api-27) below.
 
 **§24.6b — the linked-API ceremony helper — is deliberately absent, and this is not a capability
@@ -1403,6 +1406,10 @@ It returns `sid`/`sub`/`jti` rather than a bare `Boolean`: you have to know *whi
 **Dedup on `jti` yourself** — delivery is at-least-once, so a valid token legitimately arrives twice;
 the SDK has no durable store and an in-memory guard would silently drop a real second logout after a
 restart.
+
+The URL's query holds the ID token: redirect to it, do not log it. Without a valid `id_token_hint`
+for the browser's current session, AXIAM (1.9.0) asks the person "Do you want to sign out?". They
+may stay signed in, so your `post_logout_redirect_uri` is not certain to be called.
 
 See [`examples/logout/LogoutExample.kt`](examples/logout/LogoutExample.kt).
 
@@ -2456,15 +2463,15 @@ Worked end to end in [`examples/par-login`](examples/par-login) (`./gradlew runP
 
 ## Management API (§27)
 
-The administrative surface: 207 operations across 29 namespaces — users, groups, roles,
+The administrative surface: 216 operations across 30 namespaces — users, groups, roles,
 permissions, resources, scopes, service accounts, certificates, CA certificates, PGP keys, webhooks,
 OAuth2 clients, federation, notification rules, e-mail config, settings, SCIM tokens, reactors,
-WebAuthn policy, audit, privacy, organizations, tenants, platform, (contract 1.54 – 1.57)
+e-mail templates, WebAuthn policy, audit, privacy, organizations, tenants, platform, (contract 1.54 – 1.57)
 directory, SAML, SCIM targets and SSF streams, and (contract 1.62) network segments and reply
 profiles.
 
 The namespace handles sit **directly on the client** as properties — `client.serviceAccounts
-.rotateSecret(id)`, the form §27.3's Kotlin row shows — and the same 29 handles are also reachable
+.rotateSecret(id)`, the form §27.3's Kotlin row shows — and the same 30 handles are also reachable
 behind one accessor, `client.management()` (§27.2 rule 4), which reads better where a call site is
 already dense with §1 methods. The two forms are **equivalent**: the direct properties delegate to
 `management()`, so rule 4's "where an SDK offers both, the two MUST return equivalent handles" holds
@@ -2666,6 +2673,14 @@ across. If the assign half fails, the previous binding is re-assigned, and the s
 `StepOutcome.restoreSucceeded` and, when the restore failed too, the restore's own error in
 `StepOutcome.restoreError` (`message` names it as well). `copy` does not carry `restoreError` over. `inherit` reaches the wire only as `false`: an omitted or `true` value
 is never sent (§27.13 S-10 rule 1).
+
+A coroutine cancelled during that pair does not abort it: the unassign is answered first, its
+answer decides what follows, and `apply` returns (by throwing the cancellation) only when the pair
+has ended. A previous binding is restored only after a removal whose outcome is unknown or that
+happened, and a binding that may be lost is logged once at `SEVERE`. One `plan` or `apply` of a
+client runs at a time; a second one waits, and the wait can be cancelled. Another client or process
+is not held back. Closing the client or signing out ends the pair too, so wait for `apply` first. If
+`apply` reports that both the assign and the restore failed, look at `plan` before applying again.
 
 Only a change of `inherit` on the same scope unassigns first. If the process ends between the two
 calls, the subject holds neither until the next `apply`; losing a role with a `deny` grant widens
