@@ -437,7 +437,7 @@ default tenant.
 
 ```kotlin
 dependencies {
-    implementation("io.github.ilpanich:axiam-sdk-kotlin:1.8.0")
+    implementation("io.github.ilpanich:axiam-sdk-kotlin:1.9.0")
     // Optional — only if you use the Ktor route guard / §11 helpers:
     implementation("io.ktor:ktor-server-core:3.2.4")
 }
@@ -449,7 +449,7 @@ dependencies {
 <dependency>
   <groupId>io.github.ilpanich</groupId>
   <artifactId>axiam-sdk-kotlin</artifactId>
-  <version>1.8.0</version>
+  <version>1.9.0</version>
 </dependency>
 ```
 
@@ -1568,7 +1568,7 @@ suspend fun handleWebhook(call: ApplicationCall, rawBody: ByteArray) {
         body = rawBody,
         deliveryHeader = call.request.headers["X-Axiam-Delivery"],
         eventHeader = call.request.headers["X-Axiam-Event"],
-        requireV2 = true, // AXIAM 1.8.0 or later
+        requireV2 = true, // AXIAM 1.9.0 or later
     )
     when (result) {
         is WebhookVerifyResult.Success -> {

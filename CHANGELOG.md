@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-31
+
+### Added
+
+- Take the three text path parameters as String
+
+- Report the error of a failed role restore
+
 ### Changed
 
 - Re-vendored `openapi.json` and `management-registry.json`. The spec gains the browser-only
@@ -18,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Upgrade note:** several records gain a property, so positional construction needs it
   (`AccountLockReport` gains `addressHistory` first among them, and `WebauthnCredential` gains
   `algorithm`, which changes its constructor and `copy`); recompile code built against 1.8.0.
+
+- State contract 1.76, the upgrade notes and that AXIAM asks before ending a session
+
+- re-vendor contract 1.76 and regenerate the management surface
+
+- Order the new imports
+
+- re-vendor openapi.json and management-registry.json
+
+- Bump com.rabbitmq:amqp-client
 
 ### Added: contract 1.76
 
@@ -67,6 +85,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be lost is logged.
 - `plan` and `apply` of one client now wait for each other: a second run that overlapped a role
   rebind could create the binding again without its `tenant_scope`.
+
+- Adopt nothing from the answer to a call made without a session
+
+- Send health, ready and cancel_delete without a session
+
+- Report a broken-off answer as NetworkError and drop a rotated token at once
+
+- Return exports, send single-use GETs once, follow reads within the origin
+
+- Quote no answer in parse errors and no control character in the log
+
+- Keep the broker URL out of errors and dial no default host
+
+- Repeat nothing of a callback link or of a failed exchange
+
+- Let an unassign finish, restore only when it may have removed, one run at a time
+
+- Accept only the canonical form of a resource id
+
+- Restore a rebind when the coroutine is cancelled
+
 ### Fixed: a resource id is accepted in its canonical form only
 
 - `requireAccess` and `@AxiamRequireAccess` take a resource id in the 36-character UUID form only.
