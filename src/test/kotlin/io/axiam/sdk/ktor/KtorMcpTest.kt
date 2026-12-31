@@ -55,6 +55,7 @@ class KtorMcpTest {
     private lateinit var signingKey: OctetKeyPair
 
     private val allowUuid = "10000000-0000-0000-0000-000000000001"
+    private val brokenUuid = "10000000-0000-0000-0000-0000000000ff"
     private val noGrantUuid = "10000000-0000-0000-0000-000000000002"
     private val deniedByRuleUuid = "10000000-0000-0000-0000-000000000003"
     private val absentReasonUuid = "10000000-0000-0000-0000-000000000004"
@@ -81,6 +82,10 @@ class KtorMcpTest {
                         .setBody(JWKSet(signingKey.toPublicJWK()).toString())
                     path.startsWith("/api/v1/authz/check") -> {
                         val body = request.body.readUtf8()
+                        if (body.contains(brokenUuid)) {
+                            return MockResponse().setBody("""{"allowed":true,"reason":"cut off"}""")
+                                .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                        }
                         val decision = when {
                             body.contains(allowUuid) -> """{"allowed":true}"""
                             body.contains(noGrantUuid) -> """{"allowed":false,"reason_code":"no_grant"}"""
@@ -160,6 +165,22 @@ class KtorMcpTest {
         assertTrue(doc.bodyAsText().contains("\"resource\":\"$resource\""))
 
         axiam.close()
+    }
+
+    @Test
+    fun `an authorization answer that breaks off is a 503`() = testApplication {
+        val axiam = guardClient()
+        application {
+            install(AxiamAuthentication) { client = axiam }
+            routing {
+                get("/r/{id}") {
+                    call.requireAccess("read", call.parameters["id"]!!) ?: return@get
+                    call.respondText("ok")
+                }
+            }
+        }
+        val answer = client.get("/r/$brokenUuid") { header("Authorization", "Bearer ${token()}") }
+        assertEquals(HttpStatusCode.ServiceUnavailable, answer.status)
     }
 
     // -----------------------------------------------------------------

@@ -460,9 +460,7 @@ private fun jsonString(value: String): String = kotlinx.serialization.json.Json.
     kotlinx.serialization.json.JsonPrimitive(value),
 )
 
-private fun isUuid(value: String): Boolean =
-    try {
-        UUID.fromString(value); true
-    } catch (_: IllegalArgumentException) {
-        false
-    }
+private val UUID_FORM = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+/** The 36-character form only: `UUID.fromString` also pads short groups, taking "1-1-1-1-1". */
+private fun isUuid(value: String): Boolean = UUID_FORM.matches(value)

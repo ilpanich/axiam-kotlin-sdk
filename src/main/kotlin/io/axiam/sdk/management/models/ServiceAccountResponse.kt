@@ -20,6 +20,8 @@ import kotlinx.serialization.Serializable
  * @property name the server's name field
  * @property status the server's status field
  * @property tenantId the server's tenant_id field
+ * @property tokensValidAfter Set by a rotation of the secret: a token of this account issued
+ *     in this second or before is refused. Absent while the secret was never rotated.
  * @property updatedAt the server's updated_at field
  */
 @Serializable
@@ -31,5 +33,6 @@ data class ServiceAccountResponse(
     @SerialName("name") val name: String,
     @SerialName("status") val status: UserStatus,
     @SerialName("tenant_id") val tenantId: @Serializable(with = UuidSerializer::class) UUID,
+    @SerialName("tokens_valid_after") val tokensValidAfter: @Serializable(with = InstantSerializer::class) Instant? = null,
     @SerialName("updated_at") val updatedAt: @Serializable(with = InstantSerializer::class) Instant,
 )

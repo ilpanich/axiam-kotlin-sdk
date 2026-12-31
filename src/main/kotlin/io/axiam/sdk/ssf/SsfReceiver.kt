@@ -1,5 +1,6 @@
 package io.axiam.sdk.ssf
 
+import io.axiam.sdk.internal.readText
 import com.nimbusds.jose.JWSObject
 import com.nimbusds.jose.crypto.Ed25519Verifier
 import com.nimbusds.jose.jwk.Curve
@@ -217,6 +218,10 @@ class SsfReceiver private constructor(
             "ssf.poll needs an accessTokenProvider (a client-credentials token carrying " +
                 "ssf.manage, CONTRACT.md §32.7)",
         )
+        // OkHttp resolves "." and ".." away, which names another route.
+        if (streamId == "" || streamId == "." || streamId == "..") {
+            throw ValidationError("ssf.poll: stream_id must not be \"\", \".\" or \"..\"", emptyList())
+        }
         // The builder already refused a base URL that does not parse.
         val url = client.baseUrl().toHttpUrl().newBuilder()
             .addPathSegment("ssf").addPathSegment("v1").addPathSegment("poll").addPathSegment(streamId)
@@ -470,7 +475,7 @@ class SsfReceiver private constructor(
             if (!response.isSuccessful) {
                 throw NetworkError("ssf.jwks: the JWKS fetch failed (HTTP ${response.code})")
             }
-            val text = response.body?.string().orEmpty()
+            val text = response.readText("ssf.jwks")
             return try {
                 Jwks.usableKeys(requireNotNull(Jwks.entries(text)) { "no keys array" })
             } catch (e: Exception) {
@@ -547,7 +552,7 @@ class SsfReceiver private constructor(
     }
 
     private fun parseObject(response: Response, operation: String): JsonObject {
-        val text = response.body?.string().orEmpty()
+        val text = response.readText(operation)
         return try {
             Json.parseToJsonElement(text).jsonObject
         } catch (e: Exception) {

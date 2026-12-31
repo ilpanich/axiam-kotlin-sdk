@@ -194,8 +194,8 @@ class UsersApi internal constructor(
      *     caller acts on their OWN account (§5.2 rule 4, §27.16 (d)); null sends no body at all,
      *     as an administrator acting on another user does
      */
-    suspend fun deleteMfaMethod(userId: UUID, methodId: UUID, currentPassword: Sensitive<String>?) {
-        val path = "/api/v1/users/${userId}/mfa-methods/${methodId}"
+    suspend fun deleteMfaMethod(userId: UUID, methodId: String, currentPassword: Sensitive<String>?) {
+        val path = "/api/v1/users/${userId}/mfa-methods/${ManagementSupport.pathSegment("users.delete_mfa_method", "method_id", methodId)}"
         val payload = currentPassword?.let { ManagementSupport.stepUpBody(it) }
         transport.send(
             operation = "users.delete_mfa_method",
@@ -213,7 +213,38 @@ class UsersApi internal constructor(
      * @param userId the user id to address
      * @param methodId the method id to address
      */
-    suspend fun deleteMfaMethod(userId: UUID, methodId: UUID): Unit = deleteMfaMethod(userId, methodId, null)
+    suspend fun deleteMfaMethod(userId: UUID, methodId: String): Unit = deleteMfaMethod(userId, methodId, null)
+
+    /**
+     * [deleteMfaMethod] for a `methodId` that is a UUID. The server takes text here, and a value
+     * of its own need not be one.
+     *
+     * @param userId the user id to address
+     * @param methodId the method id to address
+     */
+    @Deprecated(
+        message = "methodId is text on the server; pass a String",
+        replaceWith = ReplaceWith("deleteMfaMethod(userId, methodId.toString())"),
+        level = DeprecationLevel.WARNING,
+    )
+    suspend fun deleteMfaMethod(userId: UUID, methodId: UUID): Unit = deleteMfaMethod(userId, methodId.toString())
+
+    /**
+     * [deleteMfaMethod] for a `methodId` that is a UUID. The server takes text here, and a value
+     * of its own need not be one.
+     *
+     * @param userId the user id to address
+     * @param methodId the method id to address
+     * @param currentPassword the caller's current password, required by the server when the
+     *     caller acts on their OWN account (§5.2 rule 4, §27.16 (d)); null sends no body at all,
+     *     as an administrator acting on another user does
+     */
+    @Deprecated(
+        message = "methodId is text on the server; pass a String",
+        replaceWith = ReplaceWith("deleteMfaMethod(userId, methodId.toString(), currentPassword)"),
+        level = DeprecationLevel.WARNING,
+    )
+    suspend fun deleteMfaMethod(userId: UUID, methodId: UUID, currentPassword: Sensitive<String>?): Unit = deleteMfaMethod(userId, methodId.toString(), currentPassword)
 
     /**
      * Reset MFA for a user — evicts **every** factor: the WebAuthn credentials as well as the TOTP

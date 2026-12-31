@@ -6,14 +6,14 @@ package io.axiam.sdk.management
 import io.axiam.sdk.internal.ManagementTransport
 
 /**
- * The CONTRACT.md §27 management API: 207 operations across 29 namespaces.
+ * The CONTRACT.md §27 management API: 216 operations across 30 namespaces.
  *
  * Obtained from `client.management()`. Each accessor returns a namespace handle, which is a view
  * over the same session — acquiring one performs no I/O (§27.2 rule 1).
  *
  * The namespaces are grouped behind this one accessor rather than added to `AxiamClient` directly:
- * §27.2's own argument for handles is that a flat surface of 207 functions buries the twenty a
- * given caller needs, and hanging 29 more functions off the client would do to `AxiamClient`
+ * §27.2's own argument for handles is that a flat surface of 216 functions buries the twenty a
+ * given caller needs, and hanging 30 more functions off the client would do to `AxiamClient`
  * exactly what the handles exist to prevent.
  */
 class ManagementApi internal constructor(
@@ -174,6 +174,15 @@ class ManagementApi internal constructor(
     fun emailConfig(): EmailConfigApi = EmailConfigApi(transport)
 
     /**
+     * The email_templates operations.
+     *
+     * Acquiring the handle performs no I/O (§27.2 rule 1).
+     *
+     * @return the email_templates namespace handle
+     */
+    fun emailTemplates(): EmailTemplatesApi = EmailTemplatesApi(transport)
+
+    /**
      * The directory operations.
      *
      * Acquiring the handle performs no I/O (§27.2 rule 1).
@@ -288,5 +297,5 @@ class ManagementApi internal constructor(
      *
      * @return the manifest handle
      */
-    fun manifest(): ManifestApi = ManifestApi(this)
+    fun manifest(): ManifestApi = ManifestApi(this, transport.restoreLimitMillis(), transport.session().manifestGate)
 }

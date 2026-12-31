@@ -9,9 +9,12 @@ import kotlinx.serialization.Serializable
 /**
  * Email verification requirements.
  *
- * @property emailVerificationGracePeriodHours the server's
- *     email_verification_grace_period_hours field
- * @property emailVerificationRequired the server's email_verification_required field
+ * @property emailVerificationGracePeriodHours Stored and returned by the settings API, but not
+ *     read by the server: the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`
+ *     applies.
+ * @property emailVerificationRequired Stored and returned by the settings API, but not read by
+ *     the server: password sign-in refuses an unverified account after the deployment's
+ *     `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says.
  */
 @Serializable
 data class EmailVerificationPolicy(

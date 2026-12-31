@@ -75,7 +75,7 @@ class OidcLoginTenantTest {
             store.save(
                 OidcStateEntry("st", "n", io.axiam.sdk.Sensitive.of("v"), "https://app.example.com/callback", null, bindingDigest("x")),
             )
-            val outcome = completeOidcLogin(slugClient(), store, null, null, "st", "c", null, null, "x")
+            val outcome = completeOidcLogin(slugClient(), store, null, null, "st", "c", null, "x")
             assertEquals(HttpStatusCode.InternalServerError, (outcome as OidcLoginOutcome.Error).status)
         }
         assertTrue(tokenUrls.isEmpty())

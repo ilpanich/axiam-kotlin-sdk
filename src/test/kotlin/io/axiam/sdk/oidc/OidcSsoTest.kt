@@ -5,6 +5,7 @@ import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.OAuthProtocolError
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockWebServer
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -147,11 +148,12 @@ class OidcSsoTest {
         assertTrue(request.body.readUtf8().let { it.contains("s-1") && it.contains("the-code") })
 
         // §4: the cookie jar captured the Set-Cookie automatically — proven by
-        // a subsequent same-host request now carrying the resulting bearer
-        // token (AuthHeaderInterceptor reads it straight from the jar).
+        // a subsequent same-host request now carrying it. A discovery request
+        // carries no bearer (§12.1).
         client.oidcDiscover()
         val discoveryRequest = findRequest("/.well-known/openid-configuration")
-        assertEquals("Bearer some.jwt.value", discoveryRequest.getHeader("Authorization"))
+        assertNull(discoveryRequest.getHeader("Authorization"))
+        assertTrue(discoveryRequest.getHeader("Cookie")!!.contains("axiam_access=some.jwt.value"))
     }
 
     /**

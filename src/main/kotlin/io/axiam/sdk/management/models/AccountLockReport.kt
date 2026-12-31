@@ -14,6 +14,9 @@ import kotlinx.serialization.Serializable
  * A report filed by the owner of an old address through an email-change notice: "this change was
  * not me, lock the account".
  *
+ * @property addressHistory The address changes of the seven days before the report, oldest
+ *     first (#1102), at most 50. For the reviewer to read; the unlock takes no address from it.
+ *     Empty for a report filed before schema v148.
  * @property changeId The email change the report is about.
  * @property changedAt When the email change was made.
  * @property currentEmail The account's address once the lock was done: `old_email` when it was
@@ -41,6 +44,7 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class AccountLockReport(
+    @SerialName("address_history") val addressHistory: List<AddressChange> = emptyList(),
     @SerialName("change_id") val changeId: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("changed_at") val changedAt: @Serializable(with = InstantSerializer::class) Instant,
     @SerialName("current_email") val currentEmail: String? = null,
@@ -58,4 +62,7 @@ data class AccountLockReport(
     @SerialName("status") val status: AccountLockReportStatus,
     @SerialName("tenant_id") val tenantId: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("user_id") val userId: @Serializable(with = UuidSerializer::class) UUID,
-)
+) {
+    /** The addresses are personal data and are left out (§27.18 (c)). */
+    override fun toString(): String = "AccountLockReport(addressHistory=<redacted>, changeId=${changeId}, changedAt=${changedAt}, currentEmail=<redacted>, id=${id}, lockIncomplete=${lockIncomplete}, newEmail=<redacted>, oldEmail=<redacted>, outcome=${outcome}, previousAddressRestored=${previousAddressRestored}, previousStatus=${previousStatus}, reportedAt=${reportedAt}, resolutionNote=${resolutionNote}, resolvedAt=${resolvedAt}, resolvedBy=${resolvedBy}, status=${status}, tenantId=${tenantId}, userId=${userId})"
+}

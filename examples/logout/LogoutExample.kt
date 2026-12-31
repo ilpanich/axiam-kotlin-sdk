@@ -54,8 +54,12 @@ object LogoutExample {
             // not clear this client's own session. Whether your local session
             // ends is your decision — a backend holding a service-account
             // session must not lose it because a *user* logged out.
+            // The query holds the ID token: redirect to the URL, do not log it.
+            // Without a valid id_token_hint for the browser's current session, AXIAM (1.9.0) asks
+            // the person "Do you want to sign out?". They may stay signed in, so your
+            // post_logout_redirect_uri is not certain to be called.
             println("Redirect the user agent to:")
-            println("  $url")
+            println("  ${url.substringBefore('?')}?… (query withheld)")
 
             // The redirect URI is honoured only if it exactly matches your
             // client's registered post_logout_redirect_uris — a separate list

@@ -73,6 +73,48 @@ class JwksUnknownKidCooldownTest {
         }
     }
 
+    /** §12.4 rule 2 (contract 1.76): a set with two keys, selected by `kid`. */
+    @Test
+    fun `either of two listed keys is accepted and an unlisted one refused`() {
+        val second = AccessTokenFixtures.newKey("k2")
+        jwks.published.set(listOf(key, second))
+        jwks.client().use { c ->
+            c.jwksVerifier().setClockForTesting { now.get() }
+            assertEquals("user-1", v(c, AccessTokenFixtures.mint(second, kid = "k2")).userId)
+            assertEquals("user-1", v(c, AccessTokenFixtures.mint(key)).userId)
+            assertEquals(1, jwks.fetches.get(), "both keys come from the one set")
+            val foreign = AccessTokenFixtures.mint(AccessTokenFixtures.newKey("k3"), kid = "k3")
+            assertThrows(AuthError::class.java) { v(c, foreign) }
+            assertTrue(jwks.fetches.get() <= 2, "at most one re-fetch, saw ${jwks.fetches.get()}")
+        }
+    }
+
+    /** A guard only says the token was refused; the failed fetch leaves a trace for the operator. */
+    @Test
+    fun `a failed key fetch is logged without the token`() {
+        val logger = java.util.logging.Logger.getLogger(JwksVerifier::class.java.name)
+        val records = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val handler = object : java.util.logging.Handler() {
+            override fun publish(record: java.util.logging.LogRecord) {
+                records += record.message
+            }
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        logger.addHandler(handler)
+        try {
+            jwks.published.set(emptyList())
+            jwks.client().use { c ->
+                val token = AccessTokenFixtures.mint(key)
+                assertThrows(AuthError::class.java) { v(c, token) }
+                assertEquals(1, records.size, records.toString())
+                assertTrue(!records.single().contains(token))
+            }
+        } finally {
+            logger.removeHandler(handler)
+        }
+    }
+
     @Test
     fun `a cold cache and an unknown kid cause one fetch, not a load plus a miss fetch`() {
         jwks.client().use { c ->

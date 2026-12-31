@@ -1,5 +1,6 @@
 package io.axiam.sdk.oidc
 
+import io.axiam.sdk.internal.readText
 import io.axiam.sdk.Sensitive
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
@@ -147,7 +148,7 @@ internal class ClientRegistrationSupport(
         if (!response.isSuccessful) {
             throw ErrorMapper.fromOAuth2ResponseAtAnyStatus("$operation failed", response)
         }
-        val text = response.body?.string().orEmpty()
+        val text = response.readText(operation)
         val json = try {
             Json.parseToJsonElement(text).jsonObject
         } catch (e: Exception) {

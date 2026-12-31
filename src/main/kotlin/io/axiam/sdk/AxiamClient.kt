@@ -1,5 +1,6 @@
 package io.axiam.sdk
 
+import io.axiam.sdk.internal.readText
 import io.axiam.sdk.internal.OneShotBody
 import okhttp3.CookieJar
 import okhttp3.Cookie
@@ -706,6 +707,15 @@ class AxiamClient private constructor(
         get() = management().emailConfig()
 
     /**
+     * The email_templates operations.
+     *
+     * Acquiring the handle performs no I/O (§27.2 rule 1). The same handle as
+     * `management().emailTemplates()` (§27.2 rule 4).
+     */
+    val emailTemplates: io.axiam.sdk.management.EmailTemplatesApi
+        get() = management().emailTemplates()
+
+    /**
      * The settings operations.
      *
      * Acquiring the handle performs no I/O (§27.2 rule 1). The same handle as
@@ -1196,7 +1206,8 @@ class AxiamClient private constructor(
                     // unlike the shared ErrorMapper's fixed 401 message,
                     // which has no response to read from at every OTHER call
                     // site (a 403/409 body is the one case it already peeks).
-                    val detail = response.body?.string()?.takeIf { it.isNotBlank() }
+                    // A refusal whose text broke off is still a refusal.
+                    val detail = runCatching { response.body?.string() }.getOrNull()?.takeIf { it.isNotBlank() }
                     throw AuthError("authenticateDevice failed" + (detail?.let { ": $it" } ?: ""))
                 }
                 // A 429 (the route's own per-IP rate limit) falls through to
@@ -2423,6 +2434,7 @@ class AxiamClient private constructor(
                 credentialType = wire.str("credential_type"),
                 createdAt = wire.str("created_at"),
                 lastUsedAt = wire["last_used_at"]?.jsonPrimitive?.contentOrNull,
+                algorithm = wire["algorithm"]?.jsonPrimitive?.contentOrNull,
             )
         }
     }
@@ -3590,12 +3602,13 @@ class AxiamClient private constructor(
         }
 
     private fun readJson(response: Response): JsonObject {
-        val text = response.body?.string()
-        if (text.isNullOrBlank()) return JsonObject(emptyMap())
+        val text = response.readText()
+        if (text.isBlank()) return JsonObject(emptyMap())
         return try {
             Json.parseToJsonElement(text).jsonObject
         } catch (e: Exception) {
-            throw NetworkError("failed to parse response body: ${e.message}", e)
+            // The parser's own message quotes the answer, which may hold a token.
+            throw NetworkError("failed to parse response body", IOException(e.javaClass.simpleName))
         }
     }
 

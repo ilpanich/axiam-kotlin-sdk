@@ -162,7 +162,7 @@ class ReactorTransportTest {
         val schemeless = assertThrows(NetworkError::class.java) {
             reactorConnectionFactory("//broker.internal:5671")
         }
-        assertTrue(schemeless.message!!.contains("no scheme"))
+        assertTrue(schemeless.message!!.contains("another scheme or none"))
 
         assertThrows(NetworkError::class.java) {
             reactorConnectionFactory("https://broker.internal")

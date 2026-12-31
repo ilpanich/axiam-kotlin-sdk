@@ -14,8 +14,10 @@ import kotlinx.serialization.Serializable
  * the properties you mean to change is the whole API — there is no builder because Kotlin does not
  * need one, and no way to accidentally send a field you did not name.
  *
- * @property accessTokenLifetimeSecs the server's access_token_lifetime_secs field
- * @property adminNotificationsEnabled the server's admin_notifications_enabled field
+ * @property accessTokenLifetimeSecs Stored and returned by the settings API, but not read by
+ *     the server: the deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.
+ * @property adminNotificationsEnabled Stored and returned by the settings API, but not read by
+ *     the server: the tenant's notification rules decide what is mailed.
  * @property cimd the server's cimd field
  * @property dcrAllowedRedirectHosts the server's dcr_allowed_redirect_hosts field
  * @property dcrAllowedScopes the server's dcr_allowed_scopes field
@@ -26,9 +28,12 @@ import kotlinx.serialization.Serializable
  *     validated against the baseline and never clamped — see &#91;`OidcPolicy`&#93;.
  * @property deletionGracePeriodDays the server's deletion_grace_period_days field
  * @property dynamicRegistration the server's dynamic_registration field
- * @property emailVerificationGracePeriodHours the server's
- *     email_verification_grace_period_hours field
- * @property emailVerificationRequired the server's email_verification_required field
+ * @property emailVerificationGracePeriodHours Stored and returned by the settings API, but not
+ *     read by the server: the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`
+ *     applies.
+ * @property emailVerificationRequired Stored and returned by the settings API, but not read by
+ *     the server: password sign-in refuses an unverified account after the deployment's
+ *     `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says.
  * @property externalClientAllowedResources the server's external_client_allowed_resources
  *     field
  * @property hibpCheckEnabled the server's hibp_check_enabled field
@@ -37,7 +42,8 @@ import kotlinx.serialization.Serializable
  * @property maxCertValidityDays the server's max_cert_validity_days field
  * @property maxFailedLoginAttempts the server's max_failed_login_attempts field
  * @property maxLockoutDurationSecs the server's max_lockout_duration_secs field
- * @property mfaChallengeLifetimeSecs the server's mfa_challenge_lifetime_secs field
+ * @property mfaChallengeLifetimeSecs Stored and returned by the settings API, but not read by
+ *     the server: the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.
  * @property mfaEnforced the server's mfa_enforced field
  * @property minLength the server's min_length field
  * @property opaqueKsf the server's opaque_ksf field
@@ -45,7 +51,8 @@ import kotlinx.serialization.Serializable
  * @property opaqueSuite the server's opaque_suite field
  * @property passwordHistoryCount the server's password_history_count field
  * @property refreshReuseResponse the server's refresh_reuse_response field
- * @property refreshTokenLifetimeSecs the server's refresh_token_lifetime_secs field
+ * @property refreshTokenLifetimeSecs Stored and returned by the settings API, but not read by
+ *     the server: the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.
  * @property requireDigits the server's require_digits field
  * @property requireLowercase the server's require_lowercase field
  * @property requireSymbols the server's require_symbols field

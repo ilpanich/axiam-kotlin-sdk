@@ -17,6 +17,7 @@ import io.axiam.sdk.management.models.CaCertificate
 import io.axiam.sdk.management.models.Certificate
 import io.axiam.sdk.management.models.CertificateType
 import io.axiam.sdk.management.models.ComplianceReportEntry
+import io.axiam.sdk.management.models.ConsentClientInfo
 import io.axiam.sdk.management.models.ConsentView
 import io.axiam.sdk.management.models.CreateCaCertificateRequest
 import io.axiam.sdk.management.models.CreateCertificateRequest
@@ -48,6 +49,7 @@ import io.axiam.sdk.management.models.DirectoryLinkResult
 import io.axiam.sdk.management.models.DirectorySyncStatus
 import io.axiam.sdk.management.models.EmailConfig
 import io.axiam.sdk.management.models.EmailConfigOverride
+import io.axiam.sdk.management.models.EmailTemplateView
 import io.axiam.sdk.management.models.EmailTestResult
 import io.axiam.sdk.management.models.EncryptRequest
 import io.axiam.sdk.management.models.EncryptedExport
@@ -125,6 +127,7 @@ import io.axiam.sdk.management.models.ServiceAccountCreatedResponse
 import io.axiam.sdk.management.models.ServiceAccountResponse
 import io.axiam.sdk.management.models.SessionResponse
 import io.axiam.sdk.management.models.SetDirectoryConfig
+import io.axiam.sdk.management.models.SetEmailTemplateRequest
 import io.axiam.sdk.management.models.SetMtlsTrustAnchor
 import io.axiam.sdk.management.models.SetOrgEmailConfig
 import io.axiam.sdk.management.models.SetOrgSettings
@@ -259,9 +262,9 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     /** Exercises tenants.export_audit. */
     @Test
     fun `tenants export_audit`() = runTest {
-        val body = ""
+        val body = "example"
         mount("POST", "/api/v1/organizations/$ORG_ID/tenants/$EXAMPLE_ID/audit-export", 200, body)
-        assertEquals(Unit, client.management().tenants().exportAudit(tenantId = EXAMPLE_ID))
+        assertEquals(body, String(client.management().tenants().exportAudit(tenantId = EXAMPLE_ID)))
     }
 
     /** Exercises users.list. */
@@ -326,7 +329,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `users delete_mfa_method`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/users/$EXAMPLE_ID/mfa-methods/$EXAMPLE_ID", 204, body)
-        assertEquals(Unit, client.management().users().deleteMfaMethod(userId = EXAMPLE_ID, methodId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().users().deleteMfaMethod(userId = EXAMPLE_ID, methodId = "$EXAMPLE_ID"))
     }
 
     /** Exercises users.reset_mfa. */
@@ -1431,6 +1434,78 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
         assertDecodedEveryField(result, EmailTestResult.serializer(), body)
     }
 
+    /** Exercises email_templates.list_org. */
+    @Test
+    fun `email_templates list_org`() = runTest {
+        val body = "[{\"html_body\": \"example\", \"kind\": \"activation\", \"placeholders\": [], \"required_placeholders\": [], \"source\": \"tenant\", \"subject\": \"example\", \"text_body\": \"example\"}]"
+        mount("GET", "/api/v1/organizations/$ORG_ID/email-templates", 200, body)
+        val result = client.management().emailTemplates().listOrg()
+        val item = Json.parseToJsonElement(body).jsonArray.first().toString()
+        assertDecodedEveryField(result.first(), EmailTemplateView.serializer(), item)
+    }
+
+    /** Exercises email_templates.get_org. */
+    @Test
+    fun `email_templates get_org`() = runTest {
+        val body = "{\"html_body\": \"example\", \"kind\": \"activation\", \"placeholders\": [], \"required_placeholders\": [], \"source\": \"tenant\", \"subject\": \"example\", \"text_body\": \"example\"}"
+        mount("GET", "/api/v1/organizations/$ORG_ID/email-templates/$EXAMPLE_ID", 200, body)
+        val result = client.management().emailTemplates().getOrg(kind = "$EXAMPLE_ID")
+        assertDecodedEveryField(result, EmailTemplateView.serializer(), body)
+    }
+
+    /** Exercises email_templates.set_org. */
+    @Test
+    fun `email_templates set_org`() = runTest {
+        val body = "{\"html_body\": \"example\", \"kind\": \"activation\", \"placeholders\": [], \"required_placeholders\": [], \"source\": \"tenant\", \"subject\": \"example\", \"text_body\": \"example\"}"
+        mount("PUT", "/api/v1/organizations/$ORG_ID/email-templates/$EXAMPLE_ID", 200, body)
+        val result = client.management().emailTemplates().setOrg(kind = "$EXAMPLE_ID", body = SetEmailTemplateRequest(htmlBody = "example", subject = "example", textBody = "example"))
+        assertDecodedEveryField(result, EmailTemplateView.serializer(), body)
+    }
+
+    /** Exercises email_templates.delete_org. */
+    @Test
+    fun `email_templates delete_org`() = runTest {
+        val body = ""
+        mount("DELETE", "/api/v1/organizations/$ORG_ID/email-templates/$EXAMPLE_ID", 204, body)
+        assertEquals(Unit, client.management().emailTemplates().deleteOrg(kind = "$EXAMPLE_ID"))
+    }
+
+    /** Exercises email_templates.list_tenant. */
+    @Test
+    fun `email_templates list_tenant`() = runTest {
+        val body = "[{\"html_body\": \"example\", \"kind\": \"activation\", \"placeholders\": [], \"required_placeholders\": [], \"source\": \"tenant\", \"subject\": \"example\", \"text_body\": \"example\"}]"
+        mount("GET", "/api/v1/tenants/$EXAMPLE_ID/email-templates", 200, body)
+        val result = client.management().emailTemplates().listTenant(tenantId = EXAMPLE_ID)
+        val item = Json.parseToJsonElement(body).jsonArray.first().toString()
+        assertDecodedEveryField(result.first(), EmailTemplateView.serializer(), item)
+    }
+
+    /** Exercises email_templates.get_tenant. */
+    @Test
+    fun `email_templates get_tenant`() = runTest {
+        val body = "{\"html_body\": \"example\", \"kind\": \"activation\", \"placeholders\": [], \"required_placeholders\": [], \"source\": \"tenant\", \"subject\": \"example\", \"text_body\": \"example\"}"
+        mount("GET", "/api/v1/tenants/$EXAMPLE_ID/email-templates/$EXAMPLE_ID", 200, body)
+        val result = client.management().emailTemplates().getTenant(tenantId = EXAMPLE_ID, kind = "$EXAMPLE_ID")
+        assertDecodedEveryField(result, EmailTemplateView.serializer(), body)
+    }
+
+    /** Exercises email_templates.set_tenant. */
+    @Test
+    fun `email_templates set_tenant`() = runTest {
+        val body = "{\"html_body\": \"example\", \"kind\": \"activation\", \"placeholders\": [], \"required_placeholders\": [], \"source\": \"tenant\", \"subject\": \"example\", \"text_body\": \"example\"}"
+        mount("PUT", "/api/v1/tenants/$EXAMPLE_ID/email-templates/$EXAMPLE_ID", 200, body)
+        val result = client.management().emailTemplates().setTenant(tenantId = EXAMPLE_ID, kind = "$EXAMPLE_ID", body = SetEmailTemplateRequest(htmlBody = "example", subject = "example", textBody = "example"))
+        assertDecodedEveryField(result, EmailTemplateView.serializer(), body)
+    }
+
+    /** Exercises email_templates.delete_tenant. */
+    @Test
+    fun `email_templates delete_tenant`() = runTest {
+        val body = ""
+        mount("DELETE", "/api/v1/tenants/$EXAMPLE_ID/email-templates/$EXAMPLE_ID", 204, body)
+        assertEquals(Unit, client.management().emailTemplates().deleteTenant(tenantId = EXAMPLE_ID, kind = "$EXAMPLE_ID"))
+    }
+
     /** Exercises directory.get. */
     @Test
     fun `directory get`() = runTest {
@@ -2010,9 +2085,9 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     /** Exercises privacy.download_export. */
     @Test
     fun `privacy download_export`() = runTest {
-        val body = ""
+        val body = "example"
         mount("GET", "/api/v1/account/export/$EXAMPLE_ID", 200, body)
-        assertEquals(Unit, client.management().privacy().downloadExport(token = EXAMPLE_ID))
+        assertEquals(body, String(client.management().privacy().downloadExport(token = "$EXAMPLE_ID")))
     }
 
     /** Exercises privacy.request_delete. */
@@ -2041,6 +2116,15 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
         assertDecodedEveryField(result.first(), ConsentView.serializer(), item)
     }
 
+    /** Exercises privacy.get_oidc_consent_client. */
+    @Test
+    fun `privacy get_oidc_consent_client`() = runTest {
+        val body = "{\"client_id\": \"example\", \"name\": \"example\", \"redirect_origins\": [], \"verified\": true}"
+        mount("GET", "/api/v1/account/consents/oidc-client", 200, body)
+        val result = client.management().privacy().getOidcConsentClient(clientId = "example", redirectUri = null)
+        assertDecodedEveryField(result, ConsentClientInfo.serializer(), body)
+    }
+
     /** Exercises privacy.grant_scope_consent. */
     @Test
     fun `privacy grant_scope_consent`() = runTest {
@@ -2054,7 +2138,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `privacy withdraw_scope_consent`() = runTest {
         val body = ""
         mount("DELETE", "/api/v1/account/consents/oidc-scopes/$EXAMPLE_ID", 200, body)
-        assertEquals(Unit, client.management().privacy().withdrawScopeConsent(clientId = EXAMPLE_ID))
+        assertEquals(Unit, client.management().privacy().withdrawScopeConsent(clientId = "$EXAMPLE_ID"))
     }
 
     /** Exercises platform.health. */
@@ -2169,6 +2253,21 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     }
 
     /**
+     * §27.4 rule 3: email_templates.inOrg(...) reaches the named scope, and leaves the handle it
+     * came from alone.
+     */
+    @Test
+    fun `email_templates inOrg changes the path`() = runTest {
+        val scoped = mount("GET", "/api/v1/organizations/$overrideId/email-templates", 200, "[{\"html_body\": \"example\", \"kind\": \"activation\", \"placeholders\": [], \"required_placeholders\": [], \"source\": \"tenant\", \"subject\": \"example\", \"text_body\": \"example\"}]")
+        val inherited = mount("GET", "/api/v1/organizations/$ORG_ID/email-templates", 200, "[{\"html_body\": \"example\", \"kind\": \"activation\", \"placeholders\": [], \"required_placeholders\": [], \"source\": \"tenant\", \"subject\": \"example\", \"text_body\": \"example\"}]")
+        val handle = client.management().emailTemplates()
+        handle.inOrg(overrideId).listOrg()
+        handle.listOrg()
+        assertEquals(1, scoped.calls(), "the override must reach the named scope")
+        assertEquals(1, inherited.calls(), "and must not have mutated the handle it came from")
+    }
+
+    /**
      * §27.4 rule 3: directory.forTenant(...) reaches the named scope, and leaves the handle it
      * came from alone.
      */
@@ -2259,7 +2358,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     }
 
     /**
-     * §27.9: a partial regeneration must fail here, not ship 200 of 207.
+     * §27.9: a partial regeneration must fail here, not ship 209 of 216.
      *
      * Asserting the whole set rather than the count catches a regeneration that dropped one
      * operation and gained another.
@@ -2298,6 +2397,14 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
             "email_config.set_tenant",
             "email_config.test_org",
             "email_config.test_tenant",
+            "email_templates.delete_org",
+            "email_templates.delete_tenant",
+            "email_templates.get_org",
+            "email_templates.get_tenant",
+            "email_templates.list_org",
+            "email_templates.list_tenant",
+            "email_templates.set_org",
+            "email_templates.set_tenant",
             "federation.create_config",
             "federation.delete_config",
             "federation.delete_link",
@@ -2364,6 +2471,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
             "platform.ready",
             "privacy.cancel_delete",
             "privacy.download_export",
+            "privacy.get_oidc_consent_client",
             "privacy.grant_scope_consent",
             "privacy.list_consents",
             "privacy.request_delete",
@@ -2475,7 +2583,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
             "webhooks.list",
             "webhooks.update",
         )
-        assertEquals(207, exercised.size,
+        assertEquals(216, exercised.size,
             "the generated surface must reach every operation the registry declares")
         assertEquals(expectedSurface(), exercised,
             "the generated surface and the registry must name the same operations")

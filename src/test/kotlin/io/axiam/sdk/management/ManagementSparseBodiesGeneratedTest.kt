@@ -556,6 +556,10 @@ class ManagementSparseBodiesGeneratedTest {
             UpdateDirectoryConfig.serializer(), "kind",
         )
         assertKeys(
+            UpdateDirectoryConfig(linkDeletionGraceDays = 1),
+            UpdateDirectoryConfig.serializer(), "link_deletion_grace_days",
+        )
+        assertKeys(
             UpdateDirectoryConfig(startTls = true),
             UpdateDirectoryConfig.serializer(), "start_tls",
         )
@@ -592,6 +596,7 @@ class ManagementSparseBodiesGeneratedTest {
                 groupNestingDepth = 1,
                 jitProvisioning = true,
                 kind = DirectoryKind.OPEN_LDAP,
+                linkDeletionGraceDays = 1,
                 startTls = true,
                 syncIntervalSecs = 1L,
                 trustAnchorsPem = emptyList(),
@@ -602,8 +607,9 @@ class ManagementSparseBodiesGeneratedTest {
             UpdateDirectoryConfig.serializer(),
             "base_dn", "bind_dn", "bind_secret", "enabled", "group_base_dn",
             "group_filter", "group_mappings", "group_member_attribute", "group_nesting_depth",
-            "jit_provisioning", "kind", "start_tls", "sync_interval_secs",
-            "trust_anchors_pem", "url", "user_attribute_map", "user_filter",
+            "jit_provisioning", "kind", "link_deletion_grace_days", "start_tls",
+            "sync_interval_secs", "trust_anchors_pem", "url", "user_attribute_map",
+            "user_filter",
         )
         assertKeys(UpdateDirectoryConfig(), UpdateDirectoryConfig.serializer())
         assertExplicitNull(UpdateDirectoryConfig(groupBaseDn = JsonNullable.Null), UpdateDirectoryConfig.serializer(), "group_base_dn")

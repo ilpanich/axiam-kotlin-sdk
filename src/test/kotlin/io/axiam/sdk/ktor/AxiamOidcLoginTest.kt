@@ -190,7 +190,10 @@ class AxiamOidcLoginTest {
 
         val callbackResponse = this.client.get("/callback?state=$state&code=auth-code") { header(HttpHeaders.Cookie, bindCookie) }
         assertEquals(HttpStatusCode.Unauthorized, callbackResponse.status)
-        assertTrue(callbackResponse.bodyAsText().contains("invalid_grant"))
+        assertEquals(
+            """{"error":"authentication_failed","message":"the login could not be verified"}""",
+            callbackResponse.bodyAsText(),
+        )
     }
 
     @Test

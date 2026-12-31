@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
  * One credential's compliance outcome (D9).
  *
  * @property aaguid the server's aaguid field
+ * @property algorithm The signature algorithm, by name; an open set, absent while unrecorded.
  * @property authenticatorName the server's authenticator_name field
  * @property compliant `false` only for a genuine policy violation
  *     (&#91;`ComplianceStatus::NonCompliant`&#93;) — a credential with no recorded AAGUID
@@ -27,6 +28,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ComplianceReportEntry(
     @SerialName("aaguid") val aaguid: @Serializable(with = UuidSerializer::class) UUID? = null,
+    @SerialName("algorithm") val algorithm: String? = null,
     @SerialName("authenticator_name") val authenticatorName: String? = null,
     @SerialName("compliant") val compliant: Boolean,
     @SerialName("credential_id") val credentialId: @Serializable(with = UuidSerializer::class) UUID,

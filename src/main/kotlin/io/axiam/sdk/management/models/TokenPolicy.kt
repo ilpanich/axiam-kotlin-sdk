@@ -9,8 +9,10 @@ import kotlinx.serialization.Serializable
 /**
  * Token lifetime configuration.
  *
- * @property accessTokenLifetimeSecs the server's access_token_lifetime_secs field
- * @property refreshTokenLifetimeSecs the server's refresh_token_lifetime_secs field
+ * @property accessTokenLifetimeSecs Stored and returned by the settings API, but not read by
+ *     the server: the deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.
+ * @property refreshTokenLifetimeSecs Stored and returned by the settings API, but not read by
+ *     the server: the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.
  */
 @Serializable
 data class TokenPolicy(

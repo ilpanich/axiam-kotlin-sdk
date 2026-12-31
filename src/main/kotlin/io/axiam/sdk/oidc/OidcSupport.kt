@@ -1,5 +1,7 @@
 package io.axiam.sdk.oidc
 
+import io.axiam.sdk.internal.readText
+import io.axiam.sdk.management.ManagementSupport
 import io.axiam.sdk.internal.withTotalDeadline
 import io.axiam.sdk.internal.SignIn
 import io.axiam.sdk.Sensitive
@@ -1733,7 +1735,7 @@ internal class OidcSupport(
     /** `GET /uma2/rreg/resource_set/{id}` — read a resource set (§20.1). */
     suspend fun umaReadResource(pat: Sensitive<String>, resourceId: String): ResourceSet =
         resourceSetFromJson(
-            umaProtectionJson("GET", "$RREG_PATH/$resourceId", pat, null, "uma resource read failed")!!,
+            umaProtectionJson("GET", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, null, "uma resource read failed")!!,
         )
 
     /**
@@ -1751,14 +1753,14 @@ internal class OidcSupport(
     ): ResourceSet =
         resourceSetFromJson(
             umaProtectionJson(
-                "PUT", "$RREG_PATH/$resourceId", pat, umaResourcePayload(resource),
+                "PUT", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, umaResourcePayload(resource),
                 "uma resource update failed",
             )!!,
         )
 
     /** `DELETE /uma2/rreg/resource_set/{id}` — deregister (§20.1). */
     suspend fun umaDeleteResource(pat: Sensitive<String>, resourceId: String) {
-        umaProtectionJson("DELETE", "$RREG_PATH/$resourceId", pat, null, "uma resource delete failed")
+        umaProtectionJson("DELETE", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, null, "uma resource delete failed")
     }
 
     /**
@@ -1960,7 +1962,7 @@ internal class OidcSupport(
         val response = umaProtectionRequest(method, path, pat, null)
         response.use {
             if (!it.isSuccessful) throw mapOAuth2ErrorResponse(it, fallbackMessage)
-            val text = it.body?.string().orEmpty()
+            val text = it.readText()
             return (Json.parseToJsonElement(text) as? JsonArray) ?: JsonArray(emptyList())
         }
     }
@@ -2488,12 +2490,13 @@ internal class OidcSupport(
     }
 
     private fun parseJsonObject(response: Response): JsonObject {
-        val text = response.body?.string()
-        if (text.isNullOrBlank()) return JsonObject(emptyMap())
+        val text = response.readText()
+        if (text.isBlank()) return JsonObject(emptyMap())
         return try {
             Json.parseToJsonElement(text).jsonObject
         } catch (e: Exception) {
-            throw NetworkError("failed to parse response body: ${e.message}", e)
+            // The parser's own message quotes the answer, which may hold a token.
+            throw NetworkError("failed to parse response body", IOException(e.javaClass.simpleName))
         }
     }
 

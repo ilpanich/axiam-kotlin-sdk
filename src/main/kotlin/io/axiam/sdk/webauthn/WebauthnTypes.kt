@@ -51,6 +51,8 @@ data class WebauthnChallenge(
  * @property credentialType `"passkey"` or `"security_key"`, as the server classified it
  * @property createdAt      RFC 3339 timestamp
  * @property lastUsedAt     RFC 3339 timestamp, or `null` for a credential never used
+ * @property algorithm      the signature algorithm by name (`ES256`, `EdDSA`, …), an open set;
+ *   `null` while the server has not recorded it (contract 1.76, §27.18 (d))
  */
 data class WebauthnCredential(
     val id: UUID,
@@ -59,6 +61,7 @@ data class WebauthnCredential(
     val credentialType: String,
     val createdAt: String,
     val lastUsedAt: String? = null,
+    val algorithm: String? = null,
 )
 
 /**

@@ -1,5 +1,6 @@
 package io.axiam.sdk.internal
 
+import kotlinx.coroutines.sync.Mutex
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
@@ -90,6 +91,20 @@ class SessionState(
      */
     fun clearDeviceToken() = deviceToken.set(null)
 
+    /**
+     * Drops the adopted device token when it is [subject]'s own: its account's secret was just
+     * rotated, and the server no longer accepts it (§12.1). A session change.
+     */
+    internal fun dropDeviceTokenOf(subject: String) {
+        synchronized(commitLock) {
+            val held = deviceToken.get() ?: return
+            if (!subject.equals(decodeUnverifiedClaims(held)?.sub, ignoreCase = true)) return
+            generation++
+            deviceToken.set(null)
+            credentialsChanged()
+        }
+    }
+
     fun tenantId(): String = tenantId
     fun baseUrl(): String = baseUrl
     fun configuredOrgSlug(): String? = configuredOrgSlug
@@ -150,6 +165,9 @@ class SessionState(
 
     // CONTRACT.md §9 rule 8: every write of the jar, the generation and the CSRF token that a
     // response or a sign-in makes happens under this lock.
+    /** One manifest plan or apply of this client runs at a time (CONTRACT.md §27.6.1). */
+    internal val manifestGate = Mutex()
+
     private val commitLock = Any()
     private var generation = 0L
 

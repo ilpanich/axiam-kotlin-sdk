@@ -11,7 +11,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Re-vendored `openapi.json` and `management-registry.json`. The spec gains the browser-only
   `POST /oauth2/authorize/logout`, AXIAM's own sign-out confirmation, which no SDK operation calls.
-  The SDK's API and `CONTRACT.md` (1.75) are unchanged.
+  The SDK's API is unchanged by this.
+- **Contract 1.76** (§34.20). Re-vendored `CONTRACT.md`, `openapi.json`,
+  `management-registry.json` and `proto/`; 216 operations in 30 namespaces. The new operations need
+  AXIAM 1.9.0 or later.
+  **Upgrade note:** several records gain a property, so positional construction needs it
+  (`AccountLockReport` gains `addressHistory` first among them, and `WebauthnCredential` gains
+  `algorithm`, which changes its constructor and `copy`); recompile code built against 1.8.0.
+
+### Added: contract 1.76
+
+- `emailTemplates` (8 operations) and `privacy().getOidcConsentClient`.
+- `privacy().downloadExport` and `tenants().exportAudit` return the export as `ByteArray`, exactly as
+  received (they threw it away before). `downloadExport` is sent once: its link works once.
+  **Upgrade note:** recompile; the return type was `Unit`.
+- `tokensValidAfter`, `AccountLockReport.addressHistory` (empty when the server sends none),
+  `linkDeletionGraceDays` (carried by `toInput` of a directory configuration) and `algorithm` on MFA
+  methods, enrolled WebAuthn credentials and compliance report entries.
+- `privacy().downloadExport`, `privacy().withdrawScopeConsent` and `users().deleteMfaMethod` take
+  the token, client id and method id as `String`, which is what the server takes (a TOTP method is
+  `totp`, a client id can be a URL).
+  **Upgrade note:** the `UUID` forms are deprecated; pass `id.toString()`. An untyped function
+  reference to one of these names is now ambiguous.
+
+### Fixed
+
+- Path parameters that are text (an e-mail template kind among them) are generated as `String` and
+  stay in their own segment: `""`, `"."` and `".."` are refused before any request, also by
+  `SsfReceiver.poll` and the UMA resource calls.
+- `platform().health`, `platform().ready` and `privacy().cancelDelete` need no session; they were
+  refused without one, so an account marked for deletion could not be kept through the SDK. Made
+  without a session, they adopt no cookie or CSRF token the answer sets.
+- A transfer that breaks off is a `NetworkError` (a management `GET` is retried), no longer a raw
+  `java.net.ProtocolException`.
+- `serviceAccounts().rotateSecret` drops the `authenticateDevice()` token of the account it rotates.
+- The OIDC callback no longer puts the token endpoint's message, the link's `error_description`, or
+  an `error` that is not an RFC 6749 code into the `401` body; a failed fetch of the signing keys is
+  logged as a warning.
+- `AccountLockReport` and `AddressChange` leave e-mail addresses out of `toString()`.
+- A management answer that does not decode no longer quotes any of itself in the error.
+- `privacy().cancelDelete` is sent once: it spends a single-use token and was retried as a `GET`.
+- `reactorConnectionFactory` refuses a URL whose host or port cannot be read (`my_broker`, port
+  `99x`): the RabbitMQ client would have dialled `localhost` as `guest`. It names no scheme but
+  `amqp`.
+- A `GET` is redirected only within its origin (or `http` 80 to `https` 443 of the same host); any
+  other redirect is a `NetworkError` without the `Location`, and a discovery request carries no
+  bearer. **Upgrade note:** a deployment that redirects reads to another host or port must be
+  addressed directly.
+- The reason logged for a failed sign-in holds no control character, and an answer that does not
+  parse is not quoted in the error.
+- `reactorConnectionFactory` no longer puts the broker URL, which can hold a password, into an error
+  or its cause.
+- A manifest role rebind cancelled while the unassign was refused no longer assigns the previous
+  binding again; a `409` to a restore after an unanswered unassign is logged, and a binding that may
+  be lost is logged.
+- `plan` and `apply` of one client now wait for each other: a second run that overlapped a role
+  rebind could create the binding again without its `tenant_scope`.
+### Fixed: a resource id is accepted in its canonical form only
+
+- `requireAccess` and `@AxiamRequireAccess` take a resource id in the 36-character UUID form only.
+  A short form such as `1-1-1-1-1`, which `UUID.fromString` pads to another id, is now a
+  `400 invalid_request`.
+
+### Fixed: a coroutine cancelled during a role rebind keeps the previous assignment (CONTRACT §27.6.1)
+
+- A manifest rebind unassigns and then assigns. Cancelling `apply` in between also cancelled the
+  restore, which could leave the account without the role. The restore now runs whether or not the
+  caller is cancelled, and the cancellation is rethrown afterwards. That includes a cancellation
+  while the unassign is in flight.
+- The restore waits at most as long as the client's timeouts allow one request (30 seconds when
+  they set no limit), and is reported as failed after that.
+- A cancelled `apply` now throws the cancellation instead of returning a report with a failed step.
+
+### Added: the error of a failed role restore (CONTRACT §27.6.1)
+
+- `ApplyReport.StepOutcome.restoreError`: when a rebind fails and restoring the previous binding
+  fails too, the restore's own error. `null` otherwise; `message` and `restoreSucceeded` are
+  unchanged. It is not a constructor property, so existing calls, `copy` and destructuring keep
+  working; `copy`, `equals` and `toString` leave it out.
 
 ## [1.8.0] - 2026-12-28
 

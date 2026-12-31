@@ -216,6 +216,23 @@ class WebauthnTest {
         }
     }
 
+    /** §27.18 (d): the algorithm by name, whatever the name. */
+    @Test
+    fun `register finish returns the recorded algorithm`() = runBlocking {
+        TestSupport.clientFor(server).use { client ->
+            signIn(client)
+            server.enqueue(
+                TestSupport.json(
+                    201,
+                    """{"id":"${java.util.UUID.randomUUID()}","credential_id":"bmV3","name":"k",""" +
+                        """"credential_type":"passkey","created_at":"2026-12-30T00:00:00Z","algorithm":"ES999"}""",
+                ),
+            )
+            val credential = client.webauthnRegisterFinish(Sensitive.of(STATE_TOKEN), "k", REGISTRATION_RESPONSE)
+            assertEquals("ES999", credential.algorithm)
+        }
+    }
+
     @Test
     fun `register finish returns the credential`() = runBlocking {
         TestSupport.clientFor(server).use { client ->

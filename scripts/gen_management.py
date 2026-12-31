@@ -1102,6 +1102,16 @@ OLDER_SERVER_DEFAULTS = {
     ("TokenExchangeTrustResponse", "single_use"): ("false", "older than 1.8.0", "§27.17 (p)"),
 }
 
+# Records whose toString leaves members out: the addresses of a lock report are
+# personal data and do not belong in a log line (§27.18 (c)).
+PERSONAL_DATA = {
+    "AccountLockReport": {"address_history", "current_email", "new_email", "old_email"},
+    "AddressChange": {"new_email", "old_email"},
+}
+
+# Lists the server may leave out, read as empty (§27.18 (c)).
+EMPTY_LIST_WHEN_ABSENT = {("AccountLockReport", "address_history")}
+
 
 def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
     """A ``@Serializable data class`` for an object schema."""
@@ -1162,6 +1172,8 @@ def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
             default, nullable = " = true", ""
         elif (name, f["wire"]) in OLDER_SERVER_DEFAULTS and f["required"]:
             default, nullable = f" = {OLDER_SERVER_DEFAULTS[(name, f['wire'])][0]}", ""
+        elif (name, f["wire"]) in EMPTY_LIST_WHEN_ABSENT:
+            default, nullable = " = emptyList()", ""
         elif f.get("explicit_null"):
             # EXPLICIT_NULL_FIELDS: absent is the default, and it is not null.
             default, nullable = " = JsonNullable.Absent", ""
@@ -1169,6 +1181,16 @@ def emit_data_class(name: str, secrets: set[str], replacement: bool) -> str:
             default = "" if f["required"] else " = null"
             nullable = "" if f["required"] else "?"
         body.append(f'    @SerialName("{f["wire"]}") val {f["name"]}: {f["type"]}{nullable}{default},')
+    hidden = PERSONAL_DATA.get(name)
+    if hidden:
+        parts = ", ".join(
+            f'{f["name"].strip("`")}=<redacted>' if f["wire"] in hidden
+            else f'{f["name"].strip("`")}=${{{f["name"]}}}' for f in fields)
+        body.append(") {")
+        body.append("    /** The addresses are personal data and are left out (§27.18 (c)). */")
+        body.append(f'    override fun toString(): String = "{type_name}({parts})"')
+        body.append("}")
+        return header("\n".join(body), MODELS_PACKAGE)
     factories = MODEL_FACTORIES.get(name, [])
     if not factories:
         body.append(")")
@@ -1456,6 +1478,39 @@ def split_query(op: dict[str, Any]) -> tuple[list[str], list[str]]:
     return paging, other
 
 
+# A path parameter the registry calls a string (no ``format: uuid``) is taken as
+# text. These operations were released taking a ``UUID`` for it, so they keep that
+# signature too, deprecated (§27 "Identifiers are UUIDs", "Three are text").
+RELEASED_AS_UUID = {
+    "privacy.download_export": "token",
+    "privacy.withdraw_scope_consent": "client_id",
+    "users.delete_mfa_method": "method_id",
+}
+
+
+# GETs that spend a single-use token: never retried, nor re-sent (§16.2).
+SENT_ONCE = {"privacy.cancel_delete"}
+
+
+def emit_uuid_variant(canonical: str, name: str, params: list[dict[str, str]], ret: str) -> list[str]:
+    """The released ``UUID`` signature of an operation that takes text."""
+    old = prop(RELEASED_AS_UUID[canonical])
+    signature = ", ".join(f"{p['name']}: {'UUID' if p['name'] == old else p['type']}" for p in params)
+    call = ", ".join(f"{p['name']}.toString()" if p["name"] == old else p["name"] for p in params)
+    lines = [""]
+    lines.extend(kdoc(
+        f"[{name}] for a `{old}` that is a UUID. The server takes text here, and a value "
+        "of its own need not be one.",
+        "    ", [f"@param {p['name'].strip('`')} {p['doc']}" for p in params]))
+    lines.append("    @Deprecated(")
+    lines.append(f'        message = "{old} is text on the server; pass a String",')
+    lines.append(f'        replaceWith = ReplaceWith("{name}({call})"),')
+    lines.append("        level = DeprecationLevel.WARNING,")
+    lines.append("    )")
+    lines.append(f"    suspend fun {name}({signature}): {ret} = {name}({call})")
+    return lines
+
+
 def operation_params(namespace: str, opname: str, op: dict[str, Any]) -> list[dict[str, str]]:
     """The Kotlin parameter list for one generated operation, in order."""
     implicit = implicit_params(namespace, op)
@@ -1463,9 +1518,12 @@ def operation_params(namespace: str, opname: str, op: dict[str, Any]) -> list[di
     for param in path_param_names(op):
         if param in implicit:
             continue
+        declared = next((p for p in op.get("path_params", [])
+                         if isinstance(p, dict) and p.get("name") == param), {})
+        string = declared.get("format") == "string"
         params.append({
             "name": prop(param),
-            "type": "UUID",
+            "type": "String" if string else "UUID",
             "wire": param,
             "doc": f"the {param.replace('_', ' ')} to address",
         })
@@ -1528,6 +1586,10 @@ def response_kotlin(op: dict[str, Any]) -> tuple[str, str]:
     exists to prevent.
     """
     kind, schema = op["response"]["kind"], op["response"]["schema"]
+    if kind == "bytes":
+        return "ByteArray", "bytes"
+    if kind not in ("none", "array", "object", "page"):
+        raise SystemExit(f"unknown response kind: {kind!r}")
     if kind == "none" or not schema:
         return "Unit", "unit"
     model = pascal(schema)
@@ -1590,7 +1652,17 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
     if ret != "Unit":
         tags.append(f"@return {'the page of results' if shape == 'page' else 'the server response'}")
 
-    lines = kdoc(operation_doc(op, canonical), "    ", tags)
+    text = operation_doc(op, canonical)
+    if shape == "bytes":
+        text += ("\n\nReturns the body exactly as received, which holds personal data; it is held in "
+                 "memory, so request a very large one directly. The request timeout covers the transfer: "
+                 "a large export can need a longer one.")
+        if canonical == "privacy.download_export":
+            text += (" The link works once: it is never retried, and if the answer is lost a new "
+                     "export has to be requested.")
+    if op.get("authenticated") is False:
+        text += "\n\nNeeds no session."
+    lines = kdoc(text, "    ", tags)
     signature = ", ".join(f"{p['name']}: {p['type']}" for p in params)
     declared = "" if ret == "Unit" else f": {ret}"
     lines.append(f"    suspend fun {prop(opname)}({signature}){declared} {{")
@@ -1604,7 +1676,11 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
 
     path = op["path"]
     for param in path_param_names(op):
-        path = path.replace("{" + param + "}", "${" + prop(param) + "}")
+        value = "${" + prop(param) + "}"
+        if any(p["wire"] == param and p["type"] == "String" for p in params):
+            value = (f'${{ManagementSupport.pathSegment("{canonical}", "{param}", '
+                     f'{prop(param)})}}')
+        path = path.replace("{" + param + "}", value)
     lines.append(f'        val path = "{path}"')
 
     _, other = split_query(op)
@@ -1631,11 +1707,18 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         body_arg = ", body = payload, untypedWhenEmpty = true"
 
     query_arg = ", query = query" if (other or op["paginated"]) else ""
-    lines.append(("        transport.send(" if shape == "unit" else "        val node = transport.send("))
+    if shape == "bytes":
+        lines.append("        return transport.sendBytes(")
+    elif canonical in SENT_ONCE:
+        lines.append("        transport.sendOnce(")
+    else:
+        lines.append(("        transport.send(" if shape == "unit" else "        val node = transport.send("))
     lines.append(f'            operation = "{canonical}",')
     lines.append(f'            method = "{op["method"]}",')
     lines.append(f'            pathTemplate = "{op["path"]}",')
     lines.append(f"            path = path{query_arg}{body_arg},")
+    if op.get("authenticated") is False:
+        lines.append("            authenticated = false,")
     lines.append("        )")
 
     if shape == "page":
@@ -1647,8 +1730,17 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         lines.append(f'        return ManagementSupport.decodeList('
                      f'"{canonical}", {model}.serializer(), node)')
     elif shape == "one":
-        lines.append(f'        return ManagementSupport.decode('
-                     f'"{canonical}", {ret}.serializer(), node)')
+        decoded = f'ManagementSupport.decode("{canonical}", {ret}.serializer(), node)'
+        if canonical == "service_accounts.rotate_secret":
+            # §12.1: the server stops accepting the account's tokens (AXIAM 1.9.0).
+            # Dropped on the success status: an answer that cannot be read rotated the secret too.
+            i = max(n for n, text in enumerate(lines) if "val node = transport.send(" in text)
+            close = next(n for n in range(i, len(lines)) if lines[n].strip() == ")")
+            lines.insert(close, "            accepted = { transport.session().dropDeviceTokenOf(saId.toString()) },")
+            lines.append(f"        return {decoded}")
+        else:
+            lines.append(f'        return ManagementSupport.decode('
+                         f'"{canonical}", {ret}.serializer(), node)')
     lines.append("    }")
 
     if canonical in STEP_UP_BODY_OPS:
@@ -1665,6 +1757,10 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
             "account the server answers `400` without one (§5.2 rule 4).",
             "    ", [f"@param {p['name'].strip('`')} {p['doc']}" for p in lead]))
         lines.append(f"    suspend fun {prop(opname)}({sig}): {ret} = {prop(opname)}({call})")
+        if canonical in RELEASED_AS_UUID:
+            lines.extend(emit_uuid_variant(canonical, prop(opname), lead, ret))
+    if canonical in RELEASED_AS_UUID:
+        lines.extend(emit_uuid_variant(canonical, prop(opname), params, ret))
     if op["paginated"]:
         lead = [p for p in params if p["name"] != "page"]
         sig = ", ".join(f"{p['name']}: {p['type']}" for p in lead)
@@ -1784,7 +1880,7 @@ def emit_api() -> str:
         "The §27.6 declarative layer: describe the tenant you want, then reconcile.\n\n"
         "Acquiring the handle performs no I/O (§27.2 rule 1).",
         "    ", ["@return the manifest handle"]))
-    lines.append("    fun manifest(): ManifestApi = ManifestApi(this)")
+    lines.append("    fun manifest(): ManifestApi = ManifestApi(this, transport.restoreLimitMillis(), transport.session().manifestGate)")
     lines.append("}")
     body = [BANNER.rstrip("\n"), f"package {API_PACKAGE}", "",
             "import io.axiam.sdk.internal.ManagementTransport", ""]
@@ -1861,6 +1957,8 @@ def example_response(op: dict[str, Any]) -> str:
     schema name is how a bare-array route ends up mounted with a bare object.
     """
     kind, schema = op["response"]["kind"], op["response"]["schema"]
+    if kind == "bytes":
+        return '"example"'
     if kind == "none" or not schema:
         return '""'
     item = example_for(schema)
@@ -1947,7 +2045,9 @@ def call_arguments(namespace: str, opname: str, op: dict[str, Any],
         if param == "tenant_id" and param in implicit:
             route = route.replace("{tenant_id}", "$TENANT_ID")
             continue
-        args.append(f"{prop(param)} = EXAMPLE_ID")
+        text = any(isinstance(p, dict) and p.get("name") == param and p.get("format") == "string"
+                   for p in op.get("path_params", []))
+        args.append(f'{prop(param)} = "$EXAMPLE_ID"' if text else f"{prop(param)} = EXAMPLE_ID")
         route = route.replace("{" + param + "}", "$EXAMPLE_ID")
     if op["request_schema"]:
         schema = op["request_schema"].lstrip("[]")
@@ -2007,6 +2107,8 @@ def emit_test() -> str:
                          f'{op["response"]["status"]}, body)')
             if shape == "unit":
                 lines.append(f"        assertEquals(Unit, {call})")
+            elif shape == "bytes":
+                lines.append(f"        assertEquals(body, String({call}))")
             else:
                 lines.append(f"        val result = {call}")
                 model = (ret[len("Page<"):-1] if shape == "page"

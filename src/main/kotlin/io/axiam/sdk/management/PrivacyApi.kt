@@ -4,6 +4,7 @@
 package io.axiam.sdk.management
 
 import io.axiam.sdk.internal.ManagementTransport
+import io.axiam.sdk.management.models.ConsentClientInfo
 import io.axiam.sdk.management.models.ConsentView
 import io.axiam.sdk.management.models.GrantScopeConsent
 import java.util.UUID
@@ -53,17 +54,36 @@ class PrivacyApi internal constructor(
      *
      * Issues `GET /api/v1/account/export/{token}`.
      *
+     * Returns the body exactly as received, which holds personal data; it is held in memory, so
+     * request a very large one directly. The request timeout covers the transfer: a large export
+     * can need a longer one. The link works once: it is never retried, and if the answer is lost a
+     * new export has to be requested.
+     *
      * @param token the token to address
+     * @return the server response
      */
-    suspend fun downloadExport(token: UUID) {
-        val path = "/api/v1/account/export/${token}"
-        transport.send(
+    suspend fun downloadExport(token: String): ByteArray {
+        val path = "/api/v1/account/export/${ManagementSupport.pathSegment("privacy.download_export", "token", token)}"
+        return transport.sendBytes(
             operation = "privacy.download_export",
             method = "GET",
             pathTemplate = "/api/v1/account/export/{token}",
             path = path,
         )
     }
+
+    /**
+     * [downloadExport] for a `token` that is a UUID. The server takes text here, and a value of
+     * its own need not be one.
+     *
+     * @param token the token to address
+     */
+    @Deprecated(
+        message = "token is text on the server; pass a String",
+        replaceWith = ReplaceWith("downloadExport(token.toString())"),
+        level = DeprecationLevel.WARNING,
+    )
+    suspend fun downloadExport(token: UUID): ByteArray = downloadExport(token.toString())
 
     /**
      * Initiates Art. 17 erasure: immediately disables the account, revokes all sessions, emails a
@@ -96,16 +116,19 @@ class PrivacyApi internal constructor(
      *
      * Issues `GET /api/v1/auth/account/delete/cancel`.
      *
+     * Needs no session.
+     *
      * @param token the required token query parameter
      */
     suspend fun cancelDelete(token: String) {
         val path = "/api/v1/auth/account/delete/cancel"
         val query = mapOf("token" to token)
-        transport.send(
+        transport.sendOnce(
             operation = "privacy.cancel_delete",
             method = "GET",
             pathTemplate = "/api/v1/auth/account/delete/cancel",
             path = path, query = query,
+            authenticated = false,
         )
     }
 
@@ -127,6 +150,29 @@ class PrivacyApi internal constructor(
             path = path,
         )
         return ManagementSupport.decodeList("privacy.list_consents", ConsentView.serializer(), node)
+    }
+
+    /**
+     * The client is looked up in the caller's own tenant, so another tenant's client is answered
+     * exactly like an unknown one. A &#91;`ConsoleSignIn`&#93;, like the grant the screen goes on
+     * to record.
+     *
+     * Issues `GET /api/v1/account/consents/oidc-client`.
+     *
+     * @param clientId the required client id query parameter
+     * @param redirectUri the optional redirect uri filter, or null to omit it
+     * @return the server response
+     */
+    suspend fun getOidcConsentClient(clientId: String, redirectUri: String?): ConsentClientInfo {
+        val path = "/api/v1/account/consents/oidc-client"
+        val query = mapOf("client_id" to clientId, "redirect_uri" to redirectUri)
+        val node = transport.send(
+            operation = "privacy.get_oidc_consent_client",
+            method = "GET",
+            pathTemplate = "/api/v1/account/consents/oidc-client",
+            path = path, query = query,
+        )
+        return ManagementSupport.decode("privacy.get_oidc_consent_client", ConsentClientInfo.serializer(), node)
     }
 
     /**
@@ -186,8 +232,8 @@ class PrivacyApi internal constructor(
      *
      * @param clientId the client id to address
      */
-    suspend fun withdrawScopeConsent(clientId: UUID) {
-        val path = "/api/v1/account/consents/oidc-scopes/${clientId}"
+    suspend fun withdrawScopeConsent(clientId: String) {
+        val path = "/api/v1/account/consents/oidc-scopes/${ManagementSupport.pathSegment("privacy.withdraw_scope_consent", "client_id", clientId)}"
         transport.send(
             operation = "privacy.withdraw_scope_consent",
             method = "DELETE",
@@ -195,4 +241,17 @@ class PrivacyApi internal constructor(
             path = path,
         )
     }
+
+    /**
+     * [withdrawScopeConsent] for a `clientId` that is a UUID. The server takes text here, and a
+     * value of its own need not be one.
+     *
+     * @param clientId the client id to address
+     */
+    @Deprecated(
+        message = "clientId is text on the server; pass a String",
+        replaceWith = ReplaceWith("withdrawScopeConsent(clientId.toString())"),
+        level = DeprecationLevel.WARNING,
+    )
+    suspend fun withdrawScopeConsent(clientId: UUID): Unit = withdrawScopeConsent(clientId.toString())
 }

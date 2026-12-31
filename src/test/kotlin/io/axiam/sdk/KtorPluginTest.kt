@@ -177,6 +177,11 @@ class KtorPluginTest {
         assertEquals(HttpStatusCode.OK, client.get("/docs/$allowUuid", auth).status)
         assertEquals(HttpStatusCode.Forbidden, client.get("/docs/$denyUuid", auth).status)
         assertEquals(HttpStatusCode.BadRequest, client.get("/docs/not-a-uuid", auth).status)
+        // UUID.fromString pads short groups; only the 36-character form is an id.
+        checks.clear()
+        assertEquals(HttpStatusCode.BadRequest, client.get("/docs/1-1-1-1-1", auth).status)
+        assertEquals(HttpStatusCode.BadRequest, client.get("/docs/0$allowUuid", auth).status)
+        assertEquals(0, checks.size)
         axiam.close()
     }
 
