@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `SECURITY.md` states how to report a vulnerability and which releases are supported.
+- CI: the Gradle wrapper checks the distribution against its published SHA-256, and only
+  the documentation publishing job holds `contents: write`.
+
 ## [1.9.0] - 2026-12-31
 
 ### Added
