@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SECURITY.md` states how to report a vulnerability and which releases are supported.
 - CI: the Gradle wrapper checks the distribution against its published SHA-256, and only
   the documentation publishing job holds `contents: write`.
+- `manifest().apply` now changes a role grant whose `effect` or scopes differ from the manifest
+  (revoke, then grant). Before, a stated `deny` on a grant the role held as `allow` was reported as
+  `NO_CHANGE` and never applied. If the grant is refused after the revoke, the outcome says that the
+  role holds neither (`roleHoldsNeither`).
 
 ## [1.9.0] - 2026-12-31
 
