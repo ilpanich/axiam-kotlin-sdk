@@ -45,7 +45,7 @@ class TenantsApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "tenants.list")
         val path = "/api/v1/organizations/${orgId}/tenants"
         val query = ManagementSupport.pageQuery(emptyMap(), page)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "tenants.list",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants",
@@ -79,7 +79,7 @@ class TenantsApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "tenants.create")
         val path = "/api/v1/organizations/${orgId}/tenants"
         val payload = ManagementSupport.encodeBody("tenants.create", CreateTenantRequest.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "tenants.create",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants",
@@ -97,7 +97,7 @@ class TenantsApi internal constructor(
     suspend fun get(tenantId: UUID): Tenant {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "tenants.get")
         val path = "/api/v1/organizations/${orgId}/tenants/${tenantId}"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "tenants.get",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants/{tenant_id}",
@@ -123,7 +123,7 @@ class TenantsApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "tenants.update")
         val path = "/api/v1/organizations/${orgId}/tenants/${tenantId}"
         val payload = ManagementSupport.encodeBody("tenants.update", UpdateTenant.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "tenants.update",
             method = "PUT",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants/{tenant_id}",
@@ -148,7 +148,7 @@ class TenantsApi internal constructor(
     suspend fun delete(tenantId: UUID) {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "tenants.delete")
         val path = "/api/v1/organizations/${orgId}/tenants/${tenantId}"
-        transport.send(
+        transport.under(orgId).send(
             operation = "tenants.delete",
             method = "DELETE",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants/{tenant_id}",
@@ -181,7 +181,7 @@ class TenantsApi internal constructor(
     suspend fun exportAudit(tenantId: UUID): ByteArray {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "tenants.export_audit")
         val path = "/api/v1/organizations/${orgId}/tenants/${tenantId}/audit-export"
-        return transport.sendBytes(
+        return transport.under(orgId).sendBytes(
             operation = "tenants.export_audit",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export",

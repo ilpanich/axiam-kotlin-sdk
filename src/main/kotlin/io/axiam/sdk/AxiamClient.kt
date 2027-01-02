@@ -537,17 +537,19 @@ class AxiamClient private constructor(
      * telemetry all apply unchanged.
      */
     fun management(): io.axiam.sdk.management.ManagementApi =
-        io.axiam.sdk.management.ManagementApi(
-            io.axiam.sdk.internal.ManagementTransport(
-                http = httpClient,
-                baseUrl = baseUrl,
-                sessionState = session,
-                telemetry = telemetry,
-                retryEnabled = retryEnabled,
-                ensureOpen = ::ensureOpen,
-                actingTenant = actingTenant,
-                refreshGuard = refreshGuard,
-            ),
+        io.axiam.sdk.management.ManagementApi(managementTransport())
+
+    /** [openCheck] runs before every request, after the ids of its path are resolved; tests replace it. */
+    internal fun managementTransport(openCheck: () -> Unit = ::ensureOpen) =
+        io.axiam.sdk.internal.ManagementTransport(
+            http = httpClient,
+            baseUrl = baseUrl,
+            sessionState = session,
+            telemetry = telemetry,
+            retryEnabled = retryEnabled,
+            ensureOpen = openCheck,
+            actingTenant = actingTenant,
+            refreshGuard = refreshGuard,
         )
 
     // ---- CONTRACT.md §27.2/§27.3: the namespace handles, on the client ----
@@ -1431,7 +1433,7 @@ class AxiamClient private constructor(
      *   otherwise.
      */
     suspend fun opaqueEnrollmentForSelf(password: CharArray): OpaqueEnrollment {
-        val principal = principalTenantId
+        val principal = session.principalTenantScope()
             ?: throw NetworkError(
                 "OPAQUE: no principal tenant is known yet — sign in before building " +
                     "a registration record for your own password",
@@ -1443,15 +1445,16 @@ class AxiamClient private constructor(
      * The shared body of the two enrolment methods; they differ only in the tenant
      * the record is sealed against.
      */
-    private suspend fun enroll(password: CharArray, principalTenant: UUID?): OpaqueEnrollment {
+    private suspend fun enroll(password: CharArray, principalTenant: io.axiam.sdk.internal.ScopeId?): OpaqueEnrollment {
         ensureOpen()
 
         Opaque.startRegistration(password).use { exchange ->
             val started = opaqueStart(
                 OPAQUE_REGISTER_START_PATH,
-                opaqueWorkspaceBody(principalTenant) { put("registration_request", exchange.request) },
+                opaqueWorkspaceBody(principalTenant?.id) { put("registration_request", exchange.request) },
                 "register/start",
-                replayable = true,
+                // the body names a tenant of this session: it goes out under no other (§27.4 rule 3)
+                madeUnder = principalTenant?.generation ?: session.sessionGeneration(),
             )
             val record = withContext(Dispatchers.Default) {
                 exchange.finish(
@@ -1506,12 +1509,12 @@ class AxiamClient private constructor(
         path: String,
         body: JsonObject,
         what: String,
-        replayable: Boolean = false,
+        madeUnder: Long? = null,
         signIn: SignIn? = null,
     ): JsonObject {
         val sent = when {
             signIn != null -> postSignIn(path, body, signIn)
-            replayable -> postReplayable(path, body)
+            madeUnder != null -> replayedOn401(madeUnder) { postJson(path, body, it) }
             else -> postJson(path, body)
         }
         sent.use { response ->
@@ -3504,8 +3507,10 @@ class AxiamClient private constructor(
      * sent twice. As with a management call, the `401` itself reaches the caller when the refresh
      * fails.
      */
-    private suspend fun replayedOn401(attempt: suspend (SessionTag) -> Response): Response {
-        val sentUnder = session.sessionGeneration()
+    private suspend fun replayedOn401(attempt: suspend (SessionTag) -> Response): Response =
+        replayedOn401(session.sessionGeneration(), attempt)
+
+    private suspend fun replayedOn401(sentUnder: Long, attempt: suspend (SessionTag) -> Response): Response {
         val first = attempt(SessionTag(sentUnder, true))
         if (first.code != 401 || session.deviceToken() != null) return first
         val observed = session.refreshableAccessToken() ?: return first

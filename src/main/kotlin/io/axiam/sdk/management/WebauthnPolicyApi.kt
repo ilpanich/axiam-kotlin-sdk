@@ -39,7 +39,7 @@ class WebauthnPolicyApi internal constructor(
     suspend fun get(): PolicyResponse {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "webauthn_policy.get")
         val path = "/api/v1/tenants/${tenantId}/webauthn/attestation-policy"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "webauthn_policy.get",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/webauthn/attestation-policy",
@@ -64,7 +64,7 @@ class WebauthnPolicyApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "webauthn_policy.set")
         val path = "/api/v1/tenants/${tenantId}/webauthn/attestation-policy"
         val payload = ManagementSupport.encodeBody("webauthn_policy.set", WebauthnAttestationPolicy.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "webauthn_policy.set",
             method = "PUT",
             pathTemplate = "/api/v1/tenants/{tenant_id}/webauthn/attestation-policy",
@@ -81,7 +81,7 @@ class WebauthnPolicyApi internal constructor(
     suspend fun complianceReport(): List<ComplianceReportEntry> {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "webauthn_policy.compliance_report")
         val path = "/api/v1/tenants/${tenantId}/webauthn/compliance-report"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "webauthn_policy.compliance_report",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/webauthn/compliance-report",

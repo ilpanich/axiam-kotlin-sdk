@@ -6,6 +6,7 @@ import io.axiam.sdk.internal.OperationPin
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.internal.ManagementTransport
+import io.axiam.sdk.internal.ScopeId
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
@@ -44,10 +45,13 @@ internal object ManagementSupport {
      * the caller's back: a silent extra round-trip on an admin path is what
      * §12.1 rule 2 refuses for `/oauth2/…`, and for the same reason — the
      * caller cannot see it, cannot cache it, and pays for it on every call.
+     *
+     * The result says which session named it; the request goes out through
+     * [ManagementTransport.under].
      */
-    fun resolveOrg(transport: ManagementTransport, scope: NamespaceScope, operation: String): UUID =
-        scope.orgId
-            ?: transport.session().resolvedOrgId()
+    fun resolveOrg(transport: ManagementTransport, scope: NamespaceScope, operation: String): ScopeId =
+        scope.orgId?.let { ScopeId(it, null) }
+            ?: transport.session().orgScope()
             ?: throw NetworkError(
                 "$operation: this route needs an organization UUID and the client has none. " +
                     "Build the client with orgId(...), log in so the access token's org_id " +
@@ -61,9 +65,9 @@ internal object ManagementSupport {
      * and the signing CAs under `ca_certificates` — take it as an ordinary
      * argument instead and never reach this.
      */
-    fun resolveTenant(transport: ManagementTransport, scope: NamespaceScope, operation: String): UUID =
-        scope.tenantId
-            ?: transport.session().resolvedTenantId()
+    fun resolveTenant(transport: ManagementTransport, scope: NamespaceScope, operation: String): ScopeId =
+        scope.tenantId?.let { ScopeId(it, null) }
+            ?: transport.session().tenantScope()
             ?: throw NetworkError(
                 "$operation: this route needs a tenant UUID, but none has been resolved yet. " +
                     "Call login() so the access token's tenant_id claim resolves one, or name " +

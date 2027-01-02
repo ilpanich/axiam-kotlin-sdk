@@ -3,6 +3,7 @@ package io.axiam.sdk.internal
 import okhttp3.Cookie
 import okhttp3.HttpUrl
 import okhttp3.Response
+import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -11,9 +12,20 @@ import kotlinx.coroutines.withContext
 
 /**
  * The session a request belongs to. [required] requests (a replay, a retry, a later request of one
- * operation) are not sent once that session has been replaced or ended.
+ * operation, one that names an id of the session) are not sent once that session has been replaced
+ * or ended.
  */
 internal class SessionTag(val generation: Long, val required: Boolean)
+
+/**
+ * An organization or tenant id a request names, with the session it was taken from: such a request
+ * goes out only under the credentials of that session (CONTRACT.md §27.4 rule 3). [generation] is
+ * `null` for an id of the handle or the configuration.
+ */
+internal class ScopeId(val id: UUID, val generation: Long?) {
+    /** The id alone, as it goes into a path. */
+    override fun toString(): String = id.toString()
+}
 
 /** Marks a logout's own requests: their headers are complete, and nothing is taken from them. */
 internal object Detached
@@ -97,12 +109,15 @@ internal class OperationPin : AbstractCoroutineContextElement(Key) {
     private var session: SessionState? = null
     private var generation = 0L
 
-    /** The tag of a request this operation makes on [on], or `null` for another session's. */
+    /**
+     * The tag of a request this operation makes on [on], or `null` for another session's.
+     * [madeUnder] is the session the request belongs to, where its ids already say so.
+     */
     @Synchronized
-    fun tag(on: SessionState): SessionTag? {
+    fun tag(on: SessionState, madeUnder: Long?): SessionTag? {
         if (session == null) {
             session = on
-            generation = on.sessionGeneration()
+            generation = madeUnder ?: on.sessionGeneration()
         }
         return if (session === on) SessionTag(generation, true) else null
     }

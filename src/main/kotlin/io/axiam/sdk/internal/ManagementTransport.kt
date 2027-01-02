@@ -58,7 +58,26 @@ class ManagementTransport internal constructor(
     private val actingTenant: java.util.UUID? = null,
     /** The client's §9 guard, shared with every other path that refreshes. */
     private val refreshGuard: RefreshGuard,
+    /** The session an id of the request was taken from, or `null` for none (§27.4 rule 3). */
+    private val madeUnder: Long? = null,
 ) {
+
+    /**
+     * This transport for a request that names [id]: when the id was taken from the session, the
+     * request goes out only under the credentials of that session (§27.4 rule 3).
+     */
+    internal fun under(id: ScopeId): ManagementTransport {
+        // Generations only grow: when two ids are of different sessions, the earlier one is gone.
+        val from = id.generation?.takeIf { madeUnder == null || it < madeUnder } ?: return this
+        return ManagementTransport(
+            http, baseUrl, sessionState, telemetry, retryEnabled, ensureOpen, actingTenant, refreshGuard, from,
+        )
+    }
+
+    /** §9 rule 8: the session this request belongs to. */
+    private suspend fun sessionTag(): SessionTag =
+        coroutineContext[OperationPin]?.tag(sessionState, madeUnder)
+            ?: SessionTag(madeUnder ?: sessionState.sessionGeneration(), true)
 
     /** The client's deadline for one request; 30 seconds when its timeouts set none. */
     internal fun restoreLimitMillis(): Long = totalTimeoutMillis(http).takeIf { it > 0 } ?: 30_000L
@@ -104,8 +123,7 @@ class ManagementTransport internal constructor(
         // certificates; directory.update (the surface's first PATCH) is a write
         // like any other.
         // §9 rule 8: a retry, or a later request of one operation, is not sent for another session.
-        val tag = coroutineContext[OperationPin]?.tag(sessionState)
-            ?: SessionTag(sessionState.sessionGeneration(), true)
+        val tag = sessionTag()
         if (method != "GET") {
             return attempt(operation, method, pathTemplate, path, query, body, 1, untypedWhenEmpty, tag, http, anonymous) {
                 accepted()
@@ -140,8 +158,7 @@ class ManagementTransport internal constructor(
     ): ByteArray {
         ensureOpen()
         requireSession(operation)
-        val tag = coroutineContext[OperationPin]?.tag(sessionState)
-            ?: SessionTag(sessionState.sessionGeneration(), true)
+        val tag = sessionTag()
         return attempt(operation, method, pathTemplate, path, emptyMap(), null, 1, false, tag, onceHttp) {
             try {
                 it.body?.bytes() ?: ByteArray(0)
@@ -165,8 +182,7 @@ class ManagementTransport internal constructor(
     ) {
         ensureOpen()
         val anonymous = withoutSession(operation, authenticated)
-        val tag = coroutineContext[OperationPin]?.tag(sessionState)
-            ?: SessionTag(sessionState.sessionGeneration(), true)
+        val tag = sessionTag()
         attempt(operation, method, pathTemplate, path, query, null, 1, false, tag, onceHttp, anonymous) {
             readBody(operation, it)
         }

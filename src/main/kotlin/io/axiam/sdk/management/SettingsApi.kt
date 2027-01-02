@@ -51,7 +51,7 @@ class SettingsApi internal constructor(
     suspend fun getOrg(): SecuritySettings {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "settings.get_org")
         val path = "/api/v1/organizations/${orgId}/settings"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "settings.get_org",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/settings",
@@ -76,7 +76,7 @@ class SettingsApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "settings.set_org")
         val path = "/api/v1/organizations/${orgId}/settings"
         val payload = ManagementSupport.encodeBody("settings.set_org", SetOrgSettings.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "settings.set_org",
             method = "PUT",
             pathTemplate = "/api/v1/organizations/{org_id}/settings",
@@ -139,7 +139,7 @@ class SettingsApi internal constructor(
     suspend fun getTenantOverride(): TenantSettingsOverride {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "settings.get_tenant_override")
         val path = "/api/v1/tenants/${tenantId}/settings"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "settings.get_tenant_override",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/settings",
@@ -164,7 +164,7 @@ class SettingsApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "settings.set_tenant_override")
         val path = "/api/v1/tenants/${tenantId}/settings"
         val payload = ManagementSupport.encodeBody("settings.set_tenant_override", TenantSettingsOverride.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "settings.set_tenant_override",
             method = "PUT",
             pathTemplate = "/api/v1/tenants/{tenant_id}/settings",
@@ -182,7 +182,7 @@ class SettingsApi internal constructor(
     suspend fun deleteTenantOverride() {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "settings.delete_tenant_override")
         val path = "/api/v1/tenants/${tenantId}/settings"
-        transport.send(
+        transport.under(tenantId).send(
             operation = "settings.delete_tenant_override",
             method = "DELETE",
             pathTemplate = "/api/v1/tenants/{tenant_id}/settings",

@@ -39,7 +39,7 @@ class EmailTemplatesApi internal constructor(
     suspend fun listOrg(): List<EmailTemplateView> {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "email_templates.list_org")
         val path = "/api/v1/organizations/${orgId}/email-templates"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "email_templates.list_org",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/email-templates",
@@ -57,7 +57,7 @@ class EmailTemplatesApi internal constructor(
     suspend fun getOrg(kind: String): EmailTemplateView {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "email_templates.get_org")
         val path = "/api/v1/organizations/${orgId}/email-templates/${ManagementSupport.pathSegment("email_templates.get_org", "kind", kind)}"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "email_templates.get_org",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/email-templates/{kind}",
@@ -83,7 +83,7 @@ class EmailTemplatesApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "email_templates.set_org")
         val path = "/api/v1/organizations/${orgId}/email-templates/${ManagementSupport.pathSegment("email_templates.set_org", "kind", kind)}"
         val payload = ManagementSupport.encodeBody("email_templates.set_org", SetEmailTemplateRequest.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "email_templates.set_org",
             method = "PUT",
             pathTemplate = "/api/v1/organizations/{org_id}/email-templates/{kind}",
@@ -103,7 +103,7 @@ class EmailTemplatesApi internal constructor(
     suspend fun deleteOrg(kind: String) {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "email_templates.delete_org")
         val path = "/api/v1/organizations/${orgId}/email-templates/${ManagementSupport.pathSegment("email_templates.delete_org", "kind", kind)}"
-        transport.send(
+        transport.under(orgId).send(
             operation = "email_templates.delete_org",
             method = "DELETE",
             pathTemplate = "/api/v1/organizations/{org_id}/email-templates/{kind}",

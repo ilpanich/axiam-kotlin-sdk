@@ -51,7 +51,7 @@ class CaCertificatesApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.list")
         val path = "/api/v1/organizations/${orgId}/ca-certificates"
         val query = ManagementSupport.pageQuery(emptyMap(), page)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.list",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/ca-certificates",
@@ -94,7 +94,7 @@ class CaCertificatesApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.generate")
         val path = "/api/v1/organizations/${orgId}/ca-certificates"
         val payload = ManagementSupport.encodeBody("ca_certificates.generate", CreateCaCertificateRequest.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.generate",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/ca-certificates",
@@ -131,7 +131,7 @@ class CaCertificatesApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.import_ca")
         val path = "/api/v1/organizations/${orgId}/ca-certificates/import"
         val payload = ManagementSupport.encodeBody("ca_certificates.import_ca", ImportCaCertificateRequest.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.import_ca",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/ca-certificates/import",
@@ -149,7 +149,7 @@ class CaCertificatesApi internal constructor(
     suspend fun get(id: UUID): CaCertificate {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.get")
         val path = "/api/v1/organizations/${orgId}/ca-certificates/${id}"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.get",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/ca-certificates/{id}",
@@ -174,7 +174,7 @@ class CaCertificatesApi internal constructor(
     suspend fun revoke(id: UUID) {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.revoke")
         val path = "/api/v1/organizations/${orgId}/ca-certificates/${id}/revoke"
-        transport.send(
+        transport.under(orgId).send(
             operation = "ca_certificates.revoke",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/ca-certificates/{id}/revoke",
@@ -202,7 +202,7 @@ class CaCertificatesApi internal constructor(
     suspend fun migrateCustody(id: UUID): MigrateCustodyResponse {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.migrate_custody")
         val path = "/api/v1/organizations/${orgId}/ca-certificates/${id}/migrate-custody"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.migrate_custody",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/ca-certificates/{id}/migrate-custody",
@@ -251,7 +251,7 @@ class CaCertificatesApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.set_mtls_trust_anchor")
         val path = "/api/v1/organizations/${orgId}/ca-certificates/${id}/mtls-trust-anchor"
         val payload = ManagementSupport.encodeBody("ca_certificates.set_mtls_trust_anchor", SetMtlsTrustAnchor.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.set_mtls_trust_anchor",
             method = "PUT",
             pathTemplate = "/api/v1/organizations/{org_id}/ca-certificates/{id}/mtls-trust-anchor",
@@ -274,7 +274,7 @@ class CaCertificatesApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.list_signing_cas")
         val path = "/api/v1/organizations/${orgId}/tenants/${tenantId}/signing-cas"
         val query = ManagementSupport.pageQuery(emptyMap(), page)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.list_signing_cas",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants/{tenant_id}/signing-cas",
@@ -314,7 +314,7 @@ class CaCertificatesApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.generate_signing_ca")
         val path = "/api/v1/organizations/${orgId}/tenants/${tenantId}/signing-cas"
         val payload = ManagementSupport.encodeBody("ca_certificates.generate_signing_ca", CreateIntermediateCaRequest.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.generate_signing_ca",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants/{tenant_id}/signing-cas",
@@ -341,7 +341,7 @@ class CaCertificatesApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "ca_certificates.sign_signing_ca_csr")
         val path = "/api/v1/organizations/${orgId}/tenants/${tenantId}/signing-cas/sign-csr"
         val payload = ManagementSupport.encodeBody("ca_certificates.sign_signing_ca_csr", SignIntermediateCsrRequest.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "ca_certificates.sign_signing_ca_csr",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/tenants/{tenant_id}/signing-cas/sign-csr",

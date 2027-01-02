@@ -77,7 +77,7 @@ class OrganizationsApi internal constructor(
     suspend fun get(): Organization {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "organizations.get")
         val path = "/api/v1/organizations/${orgId}"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "organizations.get",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}",
@@ -102,7 +102,7 @@ class OrganizationsApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "organizations.update")
         val path = "/api/v1/organizations/${orgId}"
         val payload = ManagementSupport.encodeBody("organizations.update", UpdateOrganizationRequest.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "organizations.update",
             method = "PUT",
             pathTemplate = "/api/v1/organizations/{org_id}",

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- An organization or tenant id taken from the session goes out only under the credentials of that
+  session: when another coroutine signs in or out in between, the call fails with `AuthError` and
+  sends nothing. Management calls and `opaqueEnrollmentForSelf` (§27.4 rule 3, TA-49, R-29).
 - `SECURITY.md` states how to report a vulnerability and which releases are supported.
 - CI: the Gradle wrapper checks the distribution against its published SHA-256, and only
   the documentation publishing job holds `contents: write`.

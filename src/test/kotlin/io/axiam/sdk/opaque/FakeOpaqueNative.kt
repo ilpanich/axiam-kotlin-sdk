@@ -51,6 +51,9 @@ internal class FakeOpaqueNative : OpaqueNative {
     /** Allocations handed out and never freed. */
     val allocationsAlive: Int get() = allocations.size
 
+    /** Runs in `registration_start`: after an enrolment read its session's ids, before its request. */
+    var onRegistrationStart: () -> Unit = {}
+
     /** Makes an entry point return `null` instead of working. */
     fun fail(entryPoint: String) {
         failing += entryPoint
@@ -149,6 +152,7 @@ internal class FakeOpaqueNative : OpaqueNative {
         outRequest: PointerByReference,
     ): Pointer? {
         if (failed("registration_start", "registration could not be started")) return null
+        onRegistrationStart()
         outRequest.value = allocateHex("req:" + read(password))
         return newState("registration")
     }

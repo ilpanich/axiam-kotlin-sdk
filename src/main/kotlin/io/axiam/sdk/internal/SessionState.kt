@@ -593,6 +593,20 @@ class SessionState(
         }
     }
 
+    /** [resolvedOrgId], with the session it was taken from unless it is the configured one. */
+    internal fun orgScope(): ScopeId? =
+        configuredOrgId?.let { ScopeId(it, null) } ?: ofSession(::resolvedOrgId)
+
+    /** [resolvedTenantId], with the session it was taken from. */
+    internal fun tenantScope(): ScopeId? = ofSession(::resolvedTenantId)
+
+    /** The tenant of the signed-in principal's record, with the session it was taken from. */
+    internal fun principalTenantScope(): ScopeId? = ofSession(principalTenant::get)
+
+    /** Reads an id and the generation it belongs to in one step. */
+    private fun ofSession(read: () -> UUID?): ScopeId? =
+        synchronized(commitLock) { read()?.let { ScopeId(it, generation) } }
+
     private fun resolveOrgId(fallback: Claims): UUID? {
         configuredOrgId?.let { return it }
         fallback.orgId?.let {

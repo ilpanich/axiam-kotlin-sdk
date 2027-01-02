@@ -1687,6 +1687,8 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         resolver = "resolveOrg" if param == "org_id" else "resolveTenant"
         lines.append(f'        val {prop(param)} = ManagementSupport.{resolver}('
                      f'transport, scope, "{canonical}")')
+    # An id of the session goes out under that session only (§27.4 rule 3).
+    transport = "transport" + "".join(f".under({prop(param)})" for param in sorted(implicit))
 
     path = op["path"]
     for param in path_param_names(op):
@@ -1723,11 +1725,11 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
     query_arg = ", query = query" if (other or op["paginated"]) else ""
     send_from = len(lines)
     if shape == "bytes":
-        lines.append("        return transport.sendBytes(")
+        lines.append(f"        return {transport}.sendBytes(")
     elif canonical in SENT_ONCE:
-        lines.append("        transport.sendOnce(")
+        lines.append(f"        {transport}.sendOnce(")
     else:
-        lines.append(("        transport.send(" if shape == "unit" else "        val node = transport.send("))
+        lines.append((f"        {transport}.send(" if shape == "unit" else f"        val node = {transport}.send("))
     lines.append(f'            operation = "{canonical}",')
     lines.append(f'            method = "{op["method"]}",')
     lines.append(f'            pathTemplate = "{op["path"]}",')
@@ -1749,7 +1751,7 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         if canonical == "service_accounts.rotate_secret":
             # §12.1: the server stops accepting the account's tokens (AXIAM 1.9.0).
             # Dropped on the success status: an answer that cannot be read rotated the secret too.
-            i = max(n for n, text in enumerate(lines) if "val node = transport.send(" in text)
+            i = max(n for n, text in enumerate(lines) if "val node = transport" in text)
             close = next(n for n in range(i, len(lines)) if lines[n].strip() == ")")
             lines.insert(close, "            accepted = { transport.session().dropDeviceTokenOf(saId.toString()) },")
             lines.append(f"        return {decoded}")
