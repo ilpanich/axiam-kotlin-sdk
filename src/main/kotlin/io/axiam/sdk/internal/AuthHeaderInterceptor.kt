@@ -112,6 +112,7 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
         if (!operation.startsWith("auth/")) return true
         return operation in SESSION_AUTH_OPERATIONS ||
             operation.startsWith("auth/webauthn/register/") ||
+            operation.startsWith("auth/webauthn/step-up/") ||
             operation.startsWith("auth/webauthn/credentials")
     }
 

@@ -4,6 +4,8 @@
 package io.axiam.sdk.management
 
 import io.axiam.sdk.Sensitive
+import io.axiam.sdk.account.LinkProof
+import io.axiam.sdk.account.SecondFactorProof
 import io.axiam.sdk.internal.ManagementTransport
 import io.axiam.sdk.management.models.AccountLockReport
 import io.axiam.sdk.management.models.CreateFederationLinkInvitationRequest
@@ -236,6 +238,26 @@ class UsersApi internal constructor(
     suspend fun deleteMfaMethod(userId: UUID, methodId: UUID): Unit = deleteMfaMethod(userId, methodId.toString())
 
     /**
+     * [deleteMfaMethod] with the proofs the caller's OWN account needs (§5.2 rule 4, contract
+     * 1.77). Send neither when acting on another user.
+     *
+     * @param userId the user id to address
+     * @param methodId the method id to address
+     * @param proof the current password, or the token of a step-up at a linked provider
+     * @param factorProof the second factor, when the account has one
+     */
+    suspend fun deleteMfaMethod(userId: UUID, methodId: String, proof: LinkProof?, factorProof: SecondFactorProof?) {
+        val path = "/api/v1/users/${userId}/mfa-methods/${ManagementSupport.pathSegment("users.delete_mfa_method", "method_id", methodId)}"
+        val payload = ManagementSupport.stepUpBody(proof, factorProof)
+        transport.send(
+            operation = "users.delete_mfa_method",
+            method = "DELETE",
+            pathTemplate = "/api/v1/users/{user_id}/mfa-methods/{method_id}",
+            path = path, body = payload, untypedWhenEmpty = true,
+        )
+    }
+
+    /**
      * [deleteMfaMethod] for a `methodId` that is a UUID. The server takes text here, and a value
      * of its own need not be one.
      *
@@ -294,6 +316,25 @@ class UsersApi internal constructor(
      * @param userId the user id to address
      */
     suspend fun resetMfa(userId: UUID): Unit = resetMfa(userId, null)
+
+    /**
+     * [resetMfa] with the proofs the caller's OWN account needs (§5.2 rule 4, contract 1.77). Send
+     * neither when acting on another user.
+     *
+     * @param userId the user id to address
+     * @param proof the current password, or the token of a step-up at a linked provider
+     * @param factorProof the second factor, when the account has one
+     */
+    suspend fun resetMfa(userId: UUID, proof: LinkProof?, factorProof: SecondFactorProof?) {
+        val path = "/api/v1/users/${userId}/reset-mfa"
+        val payload = ManagementSupport.stepUpBody(proof, factorProof)
+        transport.send(
+            operation = "users.reset_mfa",
+            method = "POST",
+            pathTemplate = "/api/v1/users/{user_id}/reset-mfa",
+            path = path, body = payload, untypedWhenEmpty = true,
+        )
+    }
 
     /**
      * Resets a locked user account: clears `locked_until`, resets `failed_login_attempts` to 0,

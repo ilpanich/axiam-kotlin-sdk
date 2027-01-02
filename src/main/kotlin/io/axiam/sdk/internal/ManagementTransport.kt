@@ -309,7 +309,7 @@ class ManagementTransport internal constructor(
         session: SessionTag,
     ): Response {
         val first = execute(operation, client, request)
-        if (first.code != 401 || request.tag(Detached::class.java) != null || sessionState.deviceToken() != null || body?.contains(CURRENT_PASSWORD) == true) {
+        if (first.code != 401 || request.tag(Detached::class.java) != null || sessionState.deviceToken() != null || body != null && SINGLE_USE.any(body::contains)) {
             return first
         }
         val observed = sessionState.refreshableAccessToken() ?: return first
@@ -454,7 +454,8 @@ class ManagementTransport internal constructor(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_BODY = ByteArray(0)
-        private const val CURRENT_PASSWORD = "\"current_password\""
+        /** §5.2 rule 4: a body with one of these is never sent again after a `401`. */
+        private val SINGLE_USE = listOf("\"current_password\"", "\"step_up_token\"", "\"factor_proof\"")
         private const val MAX_ERROR_PEEK_BYTES = 8192L
         private const val MAX_ERROR_TEXT_CHARS = 200
 

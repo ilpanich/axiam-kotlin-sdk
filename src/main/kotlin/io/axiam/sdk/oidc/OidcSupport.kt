@@ -969,6 +969,8 @@ internal class OidcSupport(
         val body = buildJsonObject {
             put("state", params.state)
             put("code", params.code)
+            params.callbackConfigId?.let { put("callback_config_id", it.toString()) }
+            params.iss?.let { put("iss", it) }
         }
         // The response replaces the session only once it has been read in full (§9 rule 8).
         val signIn = session.beginSignIn()
@@ -1104,6 +1106,8 @@ internal class OidcSupport(
         val body = buildJsonObject {
             put("state", params.state)
             put("code", params.code)
+            params.callbackConfigId?.let { put("callback_config_id", it.toString()) }
+            params.iss?.let { put("iss", it) }
         }
         return completeFederationSession(SSO_OAUTH2_CALLBACK_PATH, body, "ssoCompleteOauth2")
     }

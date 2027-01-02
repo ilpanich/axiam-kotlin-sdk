@@ -46,6 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `resourceMetadataUrl` outside `/.well-known/oauth-protected-resource` no longer exempts its path
   from authentication; it is still announced.
 - `InMemoryJtiStore` sweeps expired entries at intervals, not with a full scan on every claim.
+- `SecondFactorRequired` (a subtype of `AuthzError`) for `403` `step_up_required` with
+  `reasonCode` `second_factor`; `SecondFactorProof` and overloads that take it, and the step-up token,
+  on `mfaConfirm`, `webauthnRegisterFinish`, `users().deleteMfaMethod`, `users().resetMfa` and the
+  provider-link operations; `webauthnStepUpStart`; `callbackConfigId` and `iss` on `ssoComplete`,
+  `ssoCompleteOauth2` and the link completions (contract 1.77). A request carrying one of these proofs
+  is not sent again after a `401`.
 
 ## [1.9.0] - 2026-12-31
 

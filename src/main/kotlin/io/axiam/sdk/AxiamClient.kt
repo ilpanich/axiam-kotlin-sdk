@@ -70,6 +70,7 @@ import io.axiam.sdk.opaque.KsfParams
 import io.axiam.sdk.opaque.Opaque
 import io.axiam.sdk.opaque.OpaqueEnrollment
 import io.axiam.sdk.account.LinkProof
+import io.axiam.sdk.account.SecondFactorProof
 import io.axiam.sdk.account.MfaEnrollment
 import io.axiam.sdk.account.MyProviderLinks
 import io.axiam.sdk.account.NativeProviderLinkStart
@@ -91,6 +92,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.add
@@ -2421,13 +2423,31 @@ class AxiamClient private constructor(
         credentialName: String,
         response: String,
         currentPassword: Sensitive<String>?,
+    ): WebauthnCredential = webauthnRegisterFinish(
+        stateToken, credentialName, response, currentPassword?.let { LinkProof.password(it) }, null,
+    )
+
+    /**
+     * [webauthnRegisterFinish] with the proofs of contract 1.77 (§5.2 rule 4): [proof] is the
+     * password or the token of a step-up at a linked provider, [factorProof] the factor the account
+     * already has.
+     *
+     * @throws io.axiam.sdk.errors.SecondFactorRequired when [factorProof] is needed and missing
+     */
+    suspend fun webauthnRegisterFinish(
+        stateToken: Sensitive<String>,
+        credentialName: String,
+        response: String,
+        proof: LinkProof?,
+        factorProof: SecondFactorProof?,
     ): WebauthnCredential {
         ensureOpen()
         requireWebauthnSession("webauthnRegisterFinish")
 
-        val extra = LinkedHashMap<String, String>()
-        extra["credential_name"] = credentialName
-        currentPassword?.let { extra["current_password"] = it.expose() }
+        val extra = LinkedHashMap<String, JsonElement>()
+        extra["credential_name"] = JsonPrimitive(credentialName)
+        proof?.member()?.let { (name, value) -> extra[name] = value }
+        factorProof?.member()?.let { (name, value) -> extra[name] = value }
         val body = webauthnFinishBody(
             stateToken,
             response,
@@ -2449,6 +2469,20 @@ class AxiamClient private constructor(
                 algorithm = wire["algorithm"]?.jsonPrimitive?.contentOrNull,
             )
         }
+    }
+
+    /**
+     * `POST /api/v1/auth/webauthn/step-up/start` (CONTRACT.md §24.1, contract 1.77): the challenge
+     * for a passkey or security key of the signed-in account. It signs nobody in and changes neither
+     * session nor tokens. Run the ceremony, then give the state token and the authenticator's answer
+     * to [io.axiam.sdk.account.SecondFactorProof.webauthn].
+     *
+     * @throws AuthError with no session, or when the account has no passkey or security key
+     */
+    suspend fun webauthnStepUpStart(): WebauthnChallenge {
+        ensureOpen()
+        requireWebauthnSession("webauthnStepUpStart")
+        return webauthnStart(WEBAUTHN_STEP_UP_START_PATH, JsonObject(emptyMap()), replayable = true)
     }
 
     /**
@@ -2508,8 +2542,8 @@ class AxiamClient private constructor(
             response,
             "webauthnSetupRegisterFinish",
             extraFields = mapOf(
-                "setup_token" to setupToken.expose(),
-                "credential_name" to credentialName,
+                "setup_token" to JsonPrimitive(setupToken.expose()),
+                "credential_name" to JsonPrimitive(credentialName),
             ),
         )
         postRawJsonCredentialFree(WEBAUTHN_SETUP_REGISTER_FINISH_PATH, body, signIn).use { http ->
@@ -2640,7 +2674,7 @@ class AxiamClient private constructor(
         stateToken: Sensitive<String>,
         response: String,
         operation: String,
-        extraFields: Map<String, String> = emptyMap(),
+        extraFields: Map<String, JsonElement> = emptyMap(),
     ): String {
         val trimmed = response.trim()
         val parsed = try {
@@ -2662,7 +2696,7 @@ class AxiamClient private constructor(
             appendJsonString(this, "state_token", stateToken.expose())
             for ((key, value) in extraFields) {
                 append(',')
-                appendJsonString(this, key, value)
+                append(JsonPrimitive(key)).append(':').append(value)
             }
             append(",\"response\":")
             append(trimmed)
@@ -2803,12 +2837,21 @@ class AxiamClient private constructor(
      * and counts toward the tenant's lockout, so this request is never re-sent after it —
      * not even by a refresh-and-retry.
      */
-    suspend fun mfaConfirm(totpCode: String, currentPassword: Sensitive<String>?): Boolean {
+    suspend fun mfaConfirm(totpCode: String, currentPassword: Sensitive<String>?): Boolean =
+        mfaConfirm(totpCode, currentPassword?.let { LinkProof.password(it) }, null)
+
+    /**
+     * [mfaConfirm] with the proofs of contract 1.77 (§5.2 rule 4): [proof] is the password or the
+     * token of a step-up at a linked provider, [factorProof] the factor the account already has.
+     * [totpCode] is the code of the **new** app.
+     *
+     * @throws io.axiam.sdk.errors.SecondFactorRequired when [factorProof] is needed and missing
+     */
+    suspend fun mfaConfirm(totpCode: String, proof: LinkProof?, factorProof: SecondFactorProof?): Boolean {
         ensureOpen()
-        val body = buildJsonObject {
-            put("totp_code", totpCode)
-            currentPassword?.let { put("current_password", it.expose()) }
-        }
+        val body = JsonObject(
+            listOfNotNull("totp_code" to JsonPrimitive(totpCode), proof?.member(), factorProof?.member()).toMap(),
+        )
         postJson(MFA_CONFIRM_PATH, body).use { http ->
             if (http.code != 200) {
                 throw ErrorMapper.fromHttpStatus(http.code, "mfaConfirm failed", http)
@@ -3272,6 +3315,73 @@ class AxiamClient private constructor(
     suspend fun acceptProviderLinkOffer(offer: Sensitive<String>, proof: LinkProof? = null): ProviderLinkResult {
         ensureOpen()
         return providerLinks.acceptOffer(offer, proof)
+    }
+
+    // ---- §38.1 rule 20 (contract 1.77): the same operations with the second factor ----
+
+    /** [acceptProviderLinkOffer] for an account that has a second factor ([SecondFactorRequired]). */
+    suspend fun acceptProviderLinkOffer(
+        offer: Sensitive<String>,
+        proof: LinkProof?,
+        factorProof: SecondFactorProof?,
+    ): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.acceptOffer(offer, proof, factorProof)
+    }
+
+    /** [startProviderLinkWithProof] for an account that has a second factor. */
+    suspend fun startProviderLinkWithProof(
+        federationConfigId: UUID,
+        redirectUri: String,
+        proof: LinkProof,
+        invitationToken: Sensitive<String>?,
+        factorProof: SecondFactorProof?,
+    ): ProviderLinkStart {
+        ensureOpen()
+        return providerLinks.start(
+            "startProviderLinkWithProof", federationConfigId, redirectUri, proof, invitationToken, factorProof,
+        )
+    }
+
+    /** [unlinkProviderWithProof] for an account that has a second factor. */
+    suspend fun unlinkProviderWithProof(linkId: UUID, proof: LinkProof, factorProof: SecondFactorProof?) {
+        ensureOpen()
+        providerLinks.unlink("unlinkProviderWithProof", linkId, proof, factorProof)
+    }
+
+    /** [linkProviderIdTokenWithProof] for an account that has a second factor. */
+    suspend fun linkProviderIdTokenWithProof(
+        provider: String,
+        idToken: Sensitive<String>,
+        nonce: Sensitive<String>,
+        proof: LinkProof,
+        state: String?,
+        factorProof: SecondFactorProof?,
+    ): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.native("linkProviderIdTokenWithProof", provider, idToken, nonce, proof, state, factorProof)
+    }
+
+    /** [completeProviderLink] for an application with its own callback page (§12.1 rule 12e). */
+    suspend fun completeProviderLink(
+        state: String,
+        code: Sensitive<String>,
+        callbackConfigId: UUID?,
+        iss: String?,
+    ): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.complete(state, code, callbackConfigId, iss)
+    }
+
+    /** [completeProviderLinkStepUp] for an application with its own callback page (§12.1 rule 12e). */
+    suspend fun completeProviderLinkStepUp(
+        state: String,
+        code: Sensitive<String>,
+        callbackConfigId: UUID?,
+        iss: String?,
+    ): ProviderLinkStepUp {
+        ensureOpen()
+        return providerLinks.completeStepUp(state, code, callbackConfigId, iss)
     }
 
     // ---- §26 Pushed Authorization Requests (RFC 9126) --------------------
@@ -3936,6 +4046,7 @@ class AxiamClient private constructor(
         private const val LOGOUT_PATH = "/api/v1/auth/logout"
         private const val DEVICE_AUTH_PATH = "/api/v1/auth/device"
         private const val WEBAUTHN_REGISTER_START_PATH = "/api/v1/auth/webauthn/register/start"
+        private const val WEBAUTHN_STEP_UP_START_PATH = "/api/v1/auth/webauthn/step-up/start"
         private const val WEBAUTHN_REGISTER_FINISH_PATH = "/api/v1/auth/webauthn/register/finish"
         private const val WEBAUTHN_AUTH_START_PATH = "/api/v1/auth/webauthn/authenticate/start"
         private const val WEBAUTHN_AUTH_FINISH_PATH = "/api/v1/auth/webauthn/authenticate/finish"

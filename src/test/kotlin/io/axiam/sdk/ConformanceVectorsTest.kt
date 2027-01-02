@@ -501,6 +501,33 @@ class ConformanceVectorsTest {
         }
     }
 
+    // ------------------------------------------------------------------ second_factor (TA-48b)
+
+    @Test
+    fun `second_factor`() {
+        each("second_factor") { case ->
+            MockWebServer().use { server ->
+                server.enqueue(TestSupport.loginOkResponse())
+                server.enqueue(TestSupport.json(case.text("status").toInt(), case.getValue("body").toString()))
+                server.enqueue(TestSupport.json(200, """{"mfa_enabled":true}"""))
+                server.start()
+                TestSupport.clientFor(server).use { client ->
+                    runBlocking { client.login("a@example.test", "hunter2hunter2") }
+                    val refused = assertThrows(AxiamException::class.java) {
+                        runBlocking { client.mfaConfirm("123456") }
+                    }
+                    assertEquals(case.text("expect"), refused.javaClass.simpleName)
+                    assertEquals(2, server.requestCount, "one request, no refresh")
+                    server.takeRequest()
+                    server.takeRequest()
+                    // The sign-in is kept: the next call still carries the session.
+                    runBlocking { client.mfaConfirm("123456") }
+                    assertTrue(server.takeRequest().getHeader("Authorization") != null)
+                }
+            }
+        }
+    }
+
     private fun hex(value: String): ByteArray =
         ByteArray(value.length / 2) { value.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 

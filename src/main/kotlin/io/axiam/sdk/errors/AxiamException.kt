@@ -106,6 +106,18 @@ open class AuthzError(
 }
 
 /**
+ * A change on the caller's own account needs a proof of a second factor it already has (CONTRACT.md
+ * §2, contract 1.77): `403` `step_up_required` with `reasonCode` `second_factor`. Nothing was spent,
+ * and the client is still signed in: repeat the call with a
+ * [io.axiam.sdk.account.SecondFactorProof] and the first proof.
+ */
+class SecondFactorRequired(
+    message: String,
+    action: String? = null,
+    resourceId: String? = null,
+) : AuthzError(message, action, resourceId)
+
+/**
  * Transport-level failure: connection refused, timeout, TLS error, DNS failure,
  * or a server-side 5xx (CONTRACT.md §2).
  *

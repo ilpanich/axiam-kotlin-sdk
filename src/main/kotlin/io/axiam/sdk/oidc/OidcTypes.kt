@@ -500,7 +500,20 @@ data class SsoCompleteParams(
     val state: String,
     /** The authorization code the IdP redirected back with. */
     val code: String,
-)
+    /** The provider whose callback address the browser came back to; for an application's own page. */
+    val callbackConfigId: java.util.UUID? = null,
+    /** The `iss` of the authorization response, as received. */
+    val iss: String? = null,
+) {
+    /** The constructor of 1.9.0, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    constructor(state: String, code: String) : this(state, code, null, null)
+
+    /** The `copy` of 1.9.0, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    fun copy(state: String = this.state, code: String = this.code): SsoCompleteParams =
+        SsoCompleteParams(state, code, callbackConfigId, iss)
+}
 
 /**
  * The result of `ssoComplete` (wire schema `SsoLoginSuccessResponse`).
@@ -659,7 +672,20 @@ public data class SsoStartOauth2Params(
 public data class SsoCompleteOauth2Params(
     val state: String,
     val code: String,
-)
+    /** The provider whose callback address the browser came back to; for an application's own page. */
+    val callbackConfigId: java.util.UUID? = null,
+    /** The `iss` of the authorization response, as received. */
+    val iss: String? = null,
+) {
+    /** The constructor of 1.9.0, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    constructor(state: String, code: String) : this(state, code, null, null)
+
+    /** The `copy` of 1.9.0, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    fun copy(state: String = this.state, code: String = this.code): SsoCompleteOauth2Params =
+        SsoCompleteOauth2Params(state, code, callbackConfigId, iss)
+}
 
 /**
  * Arguments to `ssoCompleteHandoff` (`POST /api/v1/auth/federation/handoff`).

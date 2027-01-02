@@ -130,6 +130,12 @@ internal object ManagementSupport {
     fun stepUpBody(currentPassword: io.axiam.sdk.Sensitive<String>): String =
         JsonObject(mapOf("current_password" to JsonPrimitive(currentPassword.expose()))).toString()
 
+    /** §5.2 rule 4: the first proof and the second factor, each only when given; `null` for neither. */
+    fun stepUpBody(proof: io.axiam.sdk.account.LinkProof?, factorProof: io.axiam.sdk.account.SecondFactorProof?): String? =
+        listOfNotNull(proof?.member(), factorProof?.member())
+            .takeIf { it.isNotEmpty() }
+            ?.let { JsonObject(it.toMap()).toString() }
+
     /**
      * Response members whose OWN string a model keeps beside the decoded value: the
      * model's serial name -> (the wire member, the synthetic member the model declares

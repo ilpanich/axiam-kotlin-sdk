@@ -1721,6 +1721,7 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         body_arg = ", body = payload, untypedWhenEmpty = true"
 
     query_arg = ", query = query" if (other or op["paginated"]) else ""
+    send_from = len(lines)
     if shape == "bytes":
         lines.append("        return transport.sendBytes(")
     elif canonical in SENT_ONCE:
@@ -1756,6 +1757,7 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
             lines.append(f'        return ManagementSupport.decode('
                          f'"{canonical}", {ret}.serializer(), node)')
     lines.append("    }")
+    send_block = lines[send_from:]
 
     if canonical in STEP_UP_BODY_OPS:
         # The pre-1.74 signature, kept as its own overload rather than as a
@@ -1773,6 +1775,20 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         lines.append(f"    suspend fun {prop(opname)}({sig}): {ret} = {prop(opname)}({call})")
         if canonical in RELEASED_AS_UUID:
             lines.extend(emit_uuid_variant(canonical, prop(opname), lead, ret))
+        # Contract 1.77: the step-up token of an account without a password, and the second factor.
+        path_line = next(text for text in lines if text.startswith("        val path = "))
+        sig = ", ".join(f"{p['name']}: {p['type']}" for p in lead)
+        lines.append("")
+        lines.extend(kdoc(
+            f"[{prop(opname)}] with the proofs the caller's OWN account needs (§5.2 rule 4, contract "
+            "1.77). Send neither when acting on another user.", "    ",
+            [f"@param {p['name'].strip('`')} {p['doc']}" for p in lead]
+            + ["@param proof the current password, or the token of a step-up at a linked provider",
+               "@param factorProof the second factor, when the account has one"]))
+        lines.append(f"    suspend fun {prop(opname)}({sig}, proof: LinkProof?, factorProof: SecondFactorProof?) {{")
+        lines.append(path_line)
+        lines.append("        val payload = ManagementSupport.stepUpBody(proof, factorProof)")
+        lines.extend(send_block)
     if canonical in RELEASED_AS_UUID:
         lines.extend(emit_uuid_variant(canonical, prop(opname), params, ret))
     if op["paginated"]:
@@ -1858,6 +1874,9 @@ def emit_namespace(namespace: str, nsdef: dict[str, Any]) -> str:
     models = model_type_names()
     imports.update(f"{MODELS_PACKAGE}.{name}" for name in
                    {n for n in re.findall(r"\b([A-Z][A-Za-z0-9]*)\b", code) if n in models})
+    for name in ("LinkProof", "SecondFactorProof"):
+        if re.search(rf":\s*{name}\?", code):
+            imports.add(f"io.axiam.sdk.account.{name}")
     body.extend(f"import {fqn}" for fqn in sorted(imports))
     body.append("")
     return "\n".join(body + [rendered]) + "\n"
