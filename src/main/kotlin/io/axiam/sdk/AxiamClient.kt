@@ -28,6 +28,7 @@ import io.axiam.sdk.internal.NoSessionCredentialsNetworkInterceptor
 import io.axiam.sdk.internal.RefreshGuard
 import io.axiam.sdk.internal.RevocationFeed
 import io.axiam.sdk.internal.SessionState
+import io.axiam.sdk.internal.UrlPolicy
 import io.axiam.sdk.internal.Sessionless
 import io.axiam.sdk.internal.TlsFactory
 import io.axiam.sdk.oidc.AuthorizationRequest
@@ -327,6 +328,10 @@ class AxiamClient private constructor(
                     // Read-only: SessionState.guardSessionCookies is the only writer (§9 rule 8).
                     .cookieJar(okhttp3.JavaNetCookieJar(readOnly(cookieManager)))
                     .sslSocketFactory(tls.sslContext.socketFactory, tls.trustManager)
+                    // §6 (contract 1.77): a base client's own verifier would replace the host name
+                    // check, and a redirect from https to http would leave the encrypted channel.
+                    .hostnameVerifier(OkHttpClient().hostnameVerifier)
+                    .followSslRedirects(false)
                     // §6.3: TLS 1.3 only, whatever the base client's specs said; a
                     // base that refused cleartext (loopback dev only) keeps refusing it.
                     .connectionSpecs(
@@ -342,7 +347,7 @@ class AxiamClient private constructor(
                     // credential suppression has to run after BridgeInterceptor has
                     // applied the jar, so it is a network interceptor rather than
                     // living beside the rest of AuthHeaderInterceptor's logic.
-                    .addNetworkInterceptor(NoSessionCredentialsNetworkInterceptor())
+                    .addNetworkInterceptor(NoSessionCredentialsNetworkInterceptor(session))
                     .addNetworkInterceptor(session::guardSessionCookies)
                     .addNetworkInterceptor(NoRedirects)
                     .build()
@@ -381,6 +386,7 @@ class AxiamClient private constructor(
                     presentsClientCertificate = b.clientCertPem != null,
                     // §6: the JWKS fetch (an ID or logout token's key set) uses the same TLS stack.
                     jwksTls = jwksTls,
+                    expectedIssuer = b.expectedIssuer,
                     epochSeconds = b.epochSeconds,
                     // §5.2 rule 1 / "For C-12" answer 5: every SSO/federation
                     // completion establishes a session with no LoginUserInfo to
@@ -3994,35 +4000,23 @@ class AxiamClient private constructor(
         }
 
         /**
-         * SEC-073 / CONTRACT.md §6: reject a plaintext (non-`https`) [baseUrl]
-         * at construction, so a misconfigured `http://` endpoint can never
-         * silently carry login credentials, the bearer session cookie, the
-         * CSRF token, or the tenant header in cleartext.
+         * SEC-073 / CONTRACT.md §6: refuse at construction a [baseUrl] that is
+         * not `https` (see [UrlPolicy] for the loopback exception), so that a
+         * misconfigured `http://` endpoint never carries login credentials, the
+         * session cookie, the CSRF token or the tenant header in cleartext.
          *
-         * The sole exception is a loopback host (`localhost`, `127.0.0.1`,
-         * `::1`) so local development against a non-TLS dev server still
-         * works — the same carve-out the Rust SDK's `ensure_secure_scheme`
-         * uses (there is no flag to disable the check for a routable host).
-         *
-         * @throws AuthError if [baseUrl] does not parse as an `http(s)` URL,
-         *   or parses with a non-`https` scheme against a non-loopback host.
+         * @throws AuthError if [baseUrl] does not parse as an `http(s)` URL with
+         *   a host, or is `http` on a host that is not loopback.
          */
         private fun ensureSecureBaseUrl(baseUrl: String) {
-            val parsed = baseUrl.toHttpUrlOrNull()
-                ?: throw AuthError("baseUrl is not a valid http(s) URL: $baseUrl")
-            if (parsed.scheme.equals("https", ignoreCase = true)) return
-            if (isLoopbackHost(parsed.host)) return
+            if (UrlPolicy.parse(baseUrl) != null) return
             throw AuthError(
-                "baseUrl must use the encrypted \"https://\" scheme (got \"${parsed.scheme}://\"); " +
-                    "plaintext transport is refused because it would expose tenant identifiers, CSRF " +
-                    "tokens, and session cookies — the only exception is a loopback host " +
-                    "(localhost/127.0.0.1/::1) for local development (SEC-073, CONTRACT.md §6).",
+                "baseUrl must be a URL with the \"https://\" scheme; plaintext transport is refused " +
+                    "because it would expose tenant identifiers, CSRF tokens and session cookies — the " +
+                    "only exception is a loopback host (localhost, 127.0.0.0/8, [::1]) for local " +
+                    "development (SEC-073, CONTRACT.md §6).",
             )
         }
-
-        /** The sole plaintext exception (SEC-073): loopback / localhost literals only — never DNS-resolved. */
-        private fun isLoopbackHost(host: String): Boolean =
-            host.equals("localhost", ignoreCase = true) || host == "127.0.0.1" || host == "::1"
 
         private fun kotlinx.serialization.json.JsonPrimitive.contentOrNull(): String? =
             if (this is kotlinx.serialization.json.JsonNull) null else content

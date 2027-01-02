@@ -122,6 +122,16 @@ class SessionState(
     fun isBaseHost(host: String?): Boolean = host != null && host.equals(baseUri.host, ignoreCase = true)
 
     /**
+     * `true` only when [url] is at the base URL's origin: scheme, host and port. Only such a request
+     * may carry the session.
+     */
+    fun isBaseOrigin(url: HttpUrl): Boolean = baseOrigin.let {
+        url.scheme == it.scheme && url.host == it.host && url.port == it.port
+    }
+
+    private val baseOrigin: HttpUrl by lazy { baseUrl.toHttpUrl() }
+
+    /**
      * `true` when [encodedPath] is under this session's own `/oauth2/` prefix
      * (the base URL's path, if any, then `/oauth2/`). CONTRACT.md §12.1 rule 3
      * (contract 1.62): no session or adopted credential is attached to such a
@@ -377,7 +387,7 @@ class SessionState(
             }
             if (askedUnder != generation) return response
             if (cookies.isNotEmpty()) okhttp3.JavaNetCookieJar(cookieManager).saveFromResponse(url, cookies)
-            if (token != null && isBaseHost(url.host)) csrf.set(token)
+            if (token != null && isBaseOrigin(url)) csrf.set(token)
             val setsSession = cookies.any { it.name == ACCESS_COOKIE || it.name == REFRESH_COOKIE }
             // Cookies re-issued outside a refresh: a refresh in flight is stale.
             if (attempt == null && setsSession) generation++

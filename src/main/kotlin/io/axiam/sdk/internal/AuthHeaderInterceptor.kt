@@ -3,12 +3,13 @@ package io.axiam.sdk.internal
 import io.axiam.sdk.errors.AuthError
 import okhttp3.Interceptor
 import okhttp3.Response
+import java.io.IOException
 
 /**
  * Synchronous per-request header injection + CSRF capture (CONTRACT.md
  * §3/§5), registered as an OkHttp application interceptor.
  *
- * On every same-origin request it adds `X-Tenant-ID` (§5); a bearer token when
+ * On every request to the base URL's origin (scheme, host and port) it adds `X-Tenant-ID` (§5); a bearer token when
  * one is cached in the cookie jar; and echoes the stored CSRF token as
  * `X-CSRF-Token` on state-changing methods (§3). It captures a fresh
  * `X-CSRF-Token` response header for the next request. Host-isolation: a
@@ -49,7 +50,7 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
                 .tag(SessionTag::class.java, SessionTag(session.sessionGeneration(), false))
                 .build()
         }
-        val sameHost = session.isBaseHost(original.url.host)
+        val sameOrigin = session.isBaseOrigin(original.url)
         // CONTRACT.md §12.1 rule 3 / §6.1 rule 11 / §14.6 (contract 1.62, C162-05):
         // a request to `/oauth2/*` never carries a session's or an adopted
         // (device) credential — it authenticates itself (client credentials in
@@ -60,7 +61,7 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
         val credentialFree = oauth2 || original.header(NO_SESSION_CREDENTIALS_HEADER) != null
 
         // §9 rule 9: after logout or close an authenticated call fails here, with no wire call.
-        if (sameHost && !credentialFree && original.header("Authorization") == null &&
+        if (sameOrigin && !credentialFree && original.header("Authorization") == null &&
             needsSession(original.url.encodedPath) && session.isSignedOut()
         ) {
             throw AuthError("no active session: logged out or closed — call login() again")
@@ -70,7 +71,7 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
         // Mark so the network interceptor also drops the jar's cookies.
         if (oauth2) builder.header(NO_SESSION_CREDENTIALS_HEADER, "1")
 
-        if (sameHost) {
+        if (sameOrigin) {
             builder.header("X-Tenant-ID", session.tenantId())
             // §9 rule 10: a sign-in carries nothing of the session before it
             // and a discovery request carries no bearer (§12.1)
@@ -152,10 +153,19 @@ class AuthHeaderInterceptor(private val session: SessionState) : Interceptor {
  * with nothing rebuilt, so no header ordering or casing changes for the
  * common case.
  */
-internal class NoSessionCredentialsNetworkInterceptor : Interceptor {
+internal class NoSessionCredentialsNetworkInterceptor(private val session: SessionState) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        val original = chain.request()
+        var original = chain.request()
+        // §6 (contract 1.77): the last gate before the wire, redirects included.
+        if (!UrlPolicy.allows(original.url)) {
+            throw IOException("refusing to send over http to a host that is not loopback (CONTRACT.md §6)")
+        }
+        // The cookie jar knows hosts, not ports or schemes: another origin of the base host gets
+        // nothing of the session.
+        if (session.isBaseHost(original.url.host) && !session.isBaseOrigin(original.url)) {
+            original = original.newBuilder().removeHeader("Cookie").removeHeader("X-CSRF-Token").build()
+        }
         val noSessionCredentials = original.header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER) != null
         val stripCookieOnly = original.header(AuthHeaderInterceptor.STRIP_COOKIE_HEADER) != null
         if (!noSessionCredentials && !stripCookieOnly) {

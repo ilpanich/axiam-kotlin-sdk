@@ -1,5 +1,6 @@
 package io.axiam.sdk.oidc
 
+import io.axiam.sdk.internal.UrlPolicy
 import io.axiam.sdk.internal.readText
 import io.axiam.sdk.Sensitive
 import io.axiam.sdk.errors.ErrorMapper
@@ -160,7 +161,6 @@ internal class ClientRegistrationSupport(
     private companion object {
         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        fun isLoopback(host: String): Boolean =
-            host.equals("localhost", ignoreCase = true) || host == "127.0.0.1" || host == "::1"
+        fun isLoopback(host: String): Boolean = UrlPolicy.isLoopback(host)
     }
 }

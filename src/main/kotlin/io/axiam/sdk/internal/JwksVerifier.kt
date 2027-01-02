@@ -652,11 +652,9 @@ class JwksVerifier private constructor(
          * any other origin (§12.3 rule 6 allows one) gets the trust configuration alone.
          */
         internal fun forJwksUri(jwksUri: String, baseUrl: String, tls: JwksTls): JwksVerifier {
-            val url = try {
-                URI.create(jwksUri).toURL()
-            } catch (e: Exception) {
-                throw IllegalArgumentException("invalid jwks_uri: $jwksUri", e)
-            }
+            val url = requireNotNull(UrlPolicy.parse(jwksUri)) {
+                "jwks_uri must be an https URL (http only on a loopback host)"
+            }.toUrl()
             val sameOrigin = try {
                 origin(url) == origin(URI.create(baseUrl).toURL())
             } catch (_: Exception) {
@@ -671,11 +669,9 @@ class JwksVerifier private constructor(
         /** Derives `{baseUrl}/oauth2/jwks` as a [URL], failing clearly on a malformed [baseUrl]. */
         private fun deriveJwksUrl(baseUrl: String): URL {
             val trimmed = baseUrl.trimEnd('/')
-            return try {
-                URI.create("$trimmed/oauth2/jwks").toURL()
-            } catch (e: Exception) {
-                throw IllegalArgumentException("invalid AXIAM base URL: $baseUrl", e)
-            }
+            return requireNotNull(UrlPolicy.parse("$trimmed/oauth2/jwks")) {
+                "the AXIAM base URL must be an https URL (http only on a loopback host)"
+            }.toUrl()
         }
 
         /**

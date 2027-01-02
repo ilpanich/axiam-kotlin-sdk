@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SsfReceiver`: cancelling a caller no longer counts as a failed or limited key fetch, SETs that need
   the same keys share one fetch, and a cancelled `poll` that had accepted SETs throws
   `SsfPollCancelledException` carrying them, where they were lost before.
+- **Breaking.** Every address a request is sent to is `https`, or `http` on a loopback host
+  (`localhost`, `127.0.0.0/8`, `[::1]`), with no opt-out (contract 1.77 §6): `JwksVerifier`,
+  `RevocationFeed` and the endpoints a discovery document names were not checked before. A base
+  client passed to `Builder.httpClient` no longer supplies the host name verifier, and a redirect from
+  `https` to `http` is not followed.
+- The session (bearer token, cookies, CSRF token, tenant header) goes only to the base URL's origin:
+  scheme, host and port. It was bound to the host name alone.
+- With `Builder.expectedIssuer`, a discovery document naming another `issuer` is refused.
 
 ## [1.9.0] - 2026-12-31
 

@@ -2,6 +2,7 @@ package io.axiam.sdk
 
 import io.axiam.sdk.errors.AxiamException
 import io.axiam.sdk.internal.DpopVerifier
+import io.axiam.sdk.internal.JwksVerifier
 import io.axiam.sdk.internal.RevocationFeed
 import io.axiam.sdk.management.ApplyReport
 import io.axiam.sdk.management.ManagementManifest
@@ -60,7 +61,7 @@ class ConformanceVectorsTest {
     /** Runs every case of a group and reports all that failed. */
     private fun each(name: String, run: (JsonObject) -> Unit) {
         val failures = cases(name).mapNotNull { case ->
-            runCatching { run(case) }.exceptionOrNull()?.let { "${case.text("name")}: $it" }
+            runCatching { run(case) }.exceptionOrNull()?.let { "${case.textOrNull("name") ?: case["url"]}: $it" }
         }
         assertEquals(emptyList<String>(), failures, "group $name")
     }
@@ -420,6 +421,36 @@ class ConformanceVectorsTest {
                 }
             } finally {
                 server.shutdown()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ url_policy (TA-47)
+
+    @Test
+    fun `url_policy`() {
+        val tenant = TestSupport.TENANT_UUID.toString()
+        AxiamClient.builder("https://iam.example.test", tenant).build().use { client ->
+            fun receiver(keys: SsfKeySource) = SsfReceiver(
+                client, SsfReceiverConfig("https://iam.example.test", "https://rp.example.test", keys),
+            )
+            each("url_policy") { case ->
+                val url = case.text("url")
+                val options: Map<String, () -> Any> = mapOf(
+                    "builder" to { AxiamClient.builder(url, tenant) },
+                    "JwksVerifier" to { JwksVerifier(url) },
+                    "forJwksUri" to { JwksVerifier.forJwksUri(url) },
+                    "RevocationFeed" to { RevocationFeed(OkHttpClient(), url) },
+                    "SsfKeySource.JwksUri" to { receiver(SsfKeySource.JwksUri(url)) },
+                    "SsfKeySource.DiscoveryUrl" to { receiver(SsfKeySource.DiscoveryUrl(url)) },
+                )
+                val expected = when (val expect = case.text("expect")) {
+                    "accept" -> true
+                    "refuse" -> false
+                    else -> error("unknown expect: $expect")
+                }
+                val wrong = options.filterValues { runCatching { it() }.isSuccess != expected }.keys
+                assertEquals(emptySet<String>(), wrong, "$url (expected accept=$expected)")
             }
         }
     }

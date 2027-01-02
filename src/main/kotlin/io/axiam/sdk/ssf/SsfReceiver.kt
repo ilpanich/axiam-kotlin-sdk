@@ -17,6 +17,7 @@ import io.axiam.sdk.internal.Jwks
 import io.axiam.sdk.internal.Retry
 import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.Sessionless
+import io.axiam.sdk.internal.UrlPolicy
 import io.axiam.sdk.telemetry.TelemetryEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -38,7 +39,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -587,14 +587,10 @@ class SsfReceiver private constructor(
         }
     }
 
-    private fun secureUrl(label: String, raw: String): HttpUrl {
-        val url = raw.toHttpUrlOrNull()
-            ?: throw ValidationError("ssf.receiver: $label is not an absolute http(s) URL (CONTRACT.md §32.7)")
-        if (url.scheme == "https" || isLoopback(url.host)) return url
-        throw ValidationError(
+    private fun secureUrl(label: String, raw: String): HttpUrl = UrlPolicy.parse(raw)
+        ?: throw ValidationError(
             "ssf.receiver: $label must be https (http is accepted only on a loopback host) (CONTRACT.md §32.7)",
         )
-    }
 
     companion object {
         /**
@@ -642,8 +638,5 @@ class SsfReceiver private constructor(
 
         private fun JsonObject.string(key: String): String? =
             (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-        private fun isLoopback(host: String): Boolean =
-            host.equals("localhost", ignoreCase = true) || host == "127.0.0.1" || host == "::1"
     }
 }

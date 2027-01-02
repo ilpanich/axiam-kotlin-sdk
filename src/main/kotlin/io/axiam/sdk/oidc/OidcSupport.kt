@@ -14,6 +14,7 @@ import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.AuthHeaderInterceptor
 import io.axiam.sdk.internal.JwksVerifier
+import io.axiam.sdk.internal.UrlPolicy
 import io.axiam.sdk.internal.SessionState
 import io.axiam.sdk.internal.SingleFlight
 import kotlinx.coroutines.CancellationException
@@ -37,6 +38,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.FormBody
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -103,6 +105,7 @@ internal class OidcSupport(
     /** The client's TLS for the JWKS fetch (§6 `customCa`; the §6.1 identity only to the base URL's origin). */
     private val jwksTls: io.axiam.sdk.internal.JwksTls = io.axiam.sdk.internal.JwksTls(null, null),
     private val epochSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+    private val expectedIssuer: String? = null,
     /**
      * CONTRACT.md §5.2 rule 1 (contract 1.51) — invoked exactly once after
      * every SSO/federation completion that establishes a NEW session
@@ -168,7 +171,12 @@ internal class OidcSupport(
         val response = executeRequest(request)
         response.use {
             if (it.code != 200) throw ErrorMapper.fromHttpStatus(it.code, "oidc discovery request failed", it)
-            return parseDiscoveryDocument(parseJsonObject(it)).also(::registerAdvertisedEndpoints)
+            val document = parseDiscoveryDocument(parseJsonObject(it))
+            // §12.3 rule 6 (contract 1.77): refused before any of its endpoints is used.
+            if (expectedIssuer != null && document.issuer != expectedIssuer) {
+                throw AuthError("the discovery document's issuer is not the configured expected issuer")
+            }
+            return document.also(::registerAdvertisedEndpoints)
         }
     }
 
@@ -399,6 +407,7 @@ internal class OidcSupport(
         // replaces any caller-supplied `axiam_idp_hint` extra, so it is emitted once.
         params.idpHint?.let { query[IDP_HINT_PARAM] = it }
 
+        securedEndpoint("authorization_endpoint", params.configuration.authorization_endpoint)
         val url = appendQuery(params.configuration.authorization_endpoint, query)
         return AuthorizationRequest(url = url, state = state, nonce = nonce, codeVerifier = codeVerifier)
     }
@@ -471,7 +480,7 @@ internal class OidcSupport(
         // predicate written == 200 treats every successful push as a failure
         // while passing every other assertion. postOAuth2Form tests
         // isSuccessful, which admits both.
-        val url = endpointUrl(endpoint, params.tenantId)
+        val url = endpointUrl("pushed_authorization_request_endpoint", endpoint, params.tenantId)
         val wire = postOAuth2Form(url, form, "pushed authorization request failed")
         val requestUri = wire["request_uri"]?.jsonPrimitive?.contentOrNull
             ?: throw NetworkError("pushed authorization response carried no request_uri")
@@ -500,6 +509,7 @@ internal class OidcSupport(
         // redirect naming a different tenant looks up the handle in a store
         // that does not hold it. So the resolved value is carried through
         // here, not the published one, exactly as `endpointUrl` resolves it.
+        securedEndpoint("authorization_endpoint", configuration.authorization_endpoint)
         val authorizationEndpoint = configuration.authorization_endpoint.toHttpUrlOrNull()
             ?: throw NetworkError(
                 "discovery document authorization_endpoint is not a valid URL: " +
@@ -728,6 +738,7 @@ internal class OidcSupport(
             "client_secret" to oidcClientSecret?.expose(),
         )
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             tenantId,
         )
@@ -797,6 +808,7 @@ internal class OidcSupport(
             "token_type_hint" to params.tokenTypeHint,
         )
         val url = endpointUrl(
+            "introspection_endpoint",
             preferredEndpoint(configuration, { it.introspection_endpoint }, configuration.introspection_endpoint)!!,
             params.tenantId,
         )
@@ -837,6 +849,7 @@ internal class OidcSupport(
             "token_type_hint" to params.tokenTypeHint,
         )
         val url = endpointUrl(
+            "revocation_endpoint",
             preferredEndpoint(configuration, { it.revocation_endpoint }, configuration.revocation_endpoint)!!,
             params.tenantId,
         )
@@ -1187,7 +1200,7 @@ internal class OidcSupport(
             // `Authorization: Basic` (§12.1 rule 3 stands). Null for a public client.
             "client_secret" to oidcClientSecret?.expose(),
         )
-        val url = endpointUrl(endpoint, params.tenantId)
+        val url = endpointUrl("device_authorization_endpoint", endpoint, params.tenantId)
         val json = postOAuth2Form(url, form, "device authorization request failed", withoutSession = true)
 
         val interval = json.intOrNull("interval")
@@ -1455,7 +1468,7 @@ internal class OidcSupport(
                 "backchannel_authentication_endpoint: this server does not support CIBA " +
                 "(CONTRACT.md §33.1)",
         )
-        val url = endpointUrl(endpoint, params.tenantId)
+        val url = endpointUrl("backchannel_authentication_endpoint", endpoint, params.tenantId)
 
         val form = FormBody.Builder().add("client_id", clientId)
         secret?.let { form.add("client_secret", it) }
@@ -1530,6 +1543,7 @@ internal class OidcSupport(
         val (clientId, secret) = cibaClientAuth("cibaPoll")
         val configuration = params.configuration ?: oidcDiscover()
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             params.tenantId,
         )
@@ -1700,6 +1714,7 @@ internal class OidcSupport(
             "client_secret" to requireClientSecret("tokenExchange"),
         )
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             params.tenantId,
         )
@@ -1839,6 +1854,7 @@ internal class OidcSupport(
             "client_secret" to requireClientSecret("umaExchangeTicket"),
         )
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             params.tenantId,
         )
@@ -2012,8 +2028,7 @@ internal class OidcSupport(
                     "end_session_endpoint: this server does not support RP-initiated logout " +
                     "(CONTRACT.md §12.7.2 rule 1)",
             )
-        val httpUrl = endpoint.toHttpUrlOrNull()
-            ?: throw NetworkError("invalid end_session_endpoint from discovery document: $endpoint")
+        val httpUrl = securedEndpoint("end_session_endpoint", endpoint)
 
         val builder = httpUrl.newBuilder().addQueryParameter("id_token_hint", params.idToken.expose())
         params.postLogoutRedirectUri?.let { builder.addQueryParameter("post_logout_redirect_uri", it) }
@@ -2133,6 +2148,7 @@ internal class OidcSupport(
         trace: PollTrace? = null,
     ): JsonObject {
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             tenantIdOverride,
         )
@@ -2398,6 +2414,12 @@ internal class OidcSupport(
         return candidateUrl.host.equals(baseHttpUrl.host, ignoreCase = true) && candidateUrl.port == baseHttpUrl.port
     }
 
+    /** §6 (contract 1.77): the address the document member [member] names, when a request may go there. */
+    private fun securedEndpoint(member: String, endpoint: String): HttpUrl = UrlPolicy.parse(endpoint)
+        ?: throw NetworkError(
+            "the discovery document's $member is not an https URL (http only on a loopback host): $endpoint",
+        )
+
     /**
      * Builds the final endpoint URL: the discovery document's endpoint (read
      * from the document, NEVER hardcoded — §12.3 rule 6) plus the mandatory
@@ -2425,10 +2447,9 @@ internal class OidcSupport(
      * rule 4's precedence), and a deterministic mismatch is a better failure
      * than one that depends on parser order.
      */
-    private fun endpointUrl(endpoint: String, tenantIdOverride: String?): String {
+    private fun endpointUrl(member: String, endpoint: String, tenantIdOverride: String?): String {
         val tenantId = resolveTenantId(tenantIdOverride)
-        val httpUrl = endpoint.toHttpUrlOrNull()
-            ?: throw NetworkError("invalid endpoint URL from discovery document: $endpoint")
+        val httpUrl = securedEndpoint(member, endpoint)
         return httpUrl.newBuilder()
             .removeAllQueryParameters("tenant_id")
             .addQueryParameter("tenant_id", tenantId)

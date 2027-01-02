@@ -73,6 +73,12 @@ class RevocationFeed(
     /** The feed document's URL, for diagnostics. */
     val feedUrl: String = baseUrl.trimEnd('/') + FEED_PATH
 
+    init {
+        require(UrlPolicy.parse(feedUrl) != null) {
+            "the revocation feed's baseUrl must be an https URL (http only on a loopback host)"
+        }
+    }
+
     /** The poll interval actually in force, after the floor is applied. */
     val pollIntervalSeconds: Long = maxOf(pollIntervalSeconds, MIN_POLL_INTERVAL_SECONDS)
 
