@@ -52,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider-link operations; `webauthnStepUpStart`; `callbackConfigId` and `iss` on `ssoComplete`,
   `ssoCompleteOauth2` and the link completions (contract 1.77). A request carrying one of these proofs
   is not sent again after a `401`.
+- Protection API calls (`uma*` with a PAT) carry the PAT alone; the client's session token replaced it.
+- `batchCheck` splits a longer list into requests of at most 100 and fails when a request fails or
+  answers with another number of results; an `action` or `scope` over 256 bytes is refused.
+- `umaReadResource`, `umaUpdateResource` and `umaDeleteResource` refuse an id that is not a UUID.
+- Conformance statement: contract 1.77, except §9 rule 9 tests 24 and 25.
 
 ## [1.9.0] - 2026-12-31
 

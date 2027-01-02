@@ -275,7 +275,7 @@ object ReasonCode {
  *   rule 9 then applies to it wherever it is verified.
  * @property tokenType always `"Bearer"` — including for a certificate-bound
  *   token (§1.1.1 rule 5): boundness is never inferable from this field.
- * @property expiresIn the access token's lifetime, in seconds (900 by default).
+ * @property expiresIn the access token's lifetime, in seconds, as the server says it (an organization sets it).
  */
 data class DeviceAuthResult(
     val accessToken: Sensitive<String>,

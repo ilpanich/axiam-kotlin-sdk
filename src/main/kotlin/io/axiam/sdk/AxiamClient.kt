@@ -2437,7 +2437,8 @@ class AxiamClient private constructor(
      * alone must not plant one.
      *
      * [currentPassword] is sent as `current_password` when given and omitted when `null`
-     * (the account's first factor, or a directory-held password). Never logged, cached or
+     * (the first factor of an account whose password AXIAM holds). An account whose password a
+     * directory holds sends that password for every factor, the first included. Never logged, cached or
      * replayed; a wrong one is `401` ([AuthError]) and counts toward the tenant's lockout,
      * so the request is not re-sent after it.
      */
@@ -2844,8 +2845,8 @@ class AxiamClient private constructor(
      * [mfaEnroll] offered. Returns whether MFA is now enabled.
      * Takes a console sign-in only: a token minted for an OAuth2 client is `403` (§34.11 (a)).
      *
-     * Sends no `current_password`: right for the account's **first** factor (or an
-     * account whose password a directory holds). Once the account has a confirmed factor
+     * Sends no `current_password`: right only for the **first** factor of an account whose password
+     * AXIAM holds (a directory account sends its directory password, always). Once the account has a confirmed factor
      * the server answers `400 validation_error` without one (contract 1.74, §5.2 rule 4) —
      * use the two-argument overload.
      */
