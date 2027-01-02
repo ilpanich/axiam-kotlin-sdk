@@ -104,6 +104,11 @@ class UsersApi internal constructor(
     }
 
     /**
+     * `metadata` is merged into the stored object (RFC 7386): an absent key keeps its value,
+     * `null` removes it. On the own account the keys a provisioning source writes (`scim`, `oidc`,
+     * `federation_config_id`, `external_subject`, `provisioned_by`) are ignored, and `username`
+     * cannot be changed once SCIM or a directory serves the tenant.
+     *
      * Issues `PUT /api/v1/users/{user_id}`.
      *
      * A SPARSE update: the properties you leave unset are omitted from the wire body entirely and
@@ -178,10 +183,11 @@ class UsersApi internal constructor(
     }
 
     /**
-     * Remove a specific MFA method. Returns 400 if it is the last method and MFA is enabled. **The
-     * person's own act (SR4-1).** On the caller's OWN account a token AXIAM minted for an OAuth2
-     * client is refused `403` (a console sign-in is required); an administrator with `users:admin`
-     * acting on another user is not.
+     * Remove a specific MFA method. Returns 400 if it is the last method and MFA is enabled. Mails
+     * the account and ends its sessions and OAuth2 refresh tokens, except the session of a caller
+     * who owns it. **The person's own act (SR4-1).** On the caller's OWN account a token AXIAM
+     * minted for an OAuth2 client is refused `403` (a console sign-in is required); an
+     * administrator with `users:admin` acting on another user is not.
      *
      * Issues `DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}`.
      *
@@ -255,7 +261,9 @@ class UsersApi internal constructor(
      * self-service path below the floor an administrator set. `users:admin` is unaffected — an
      * administrator resetting a locked-out user is what the endpoint exists for. **The person's
      * own act (SR4-1).** On the caller's own account a token AXIAM minted for an OAuth2 client is
-     * refused `403`; an administrator acting on another user keeps accepting one.
+     * refused `403`; an administrator acting on another user keeps accepting one. The way back for
+     * a person who lost the only factor: an administrator needs no proof of it, the person does.
+     * The account is mailed.
      *
      * Issues `POST /api/v1/users/{user_id}/reset-mfa`.
      *
@@ -419,14 +427,15 @@ class UsersApi internal constructor(
      * Unlocks the account of an open report, sending the password reset to the address the
      * reviewer chose (`outcome`, O-7b D-b): the report's `old_email` (`restore_previous`) or its
      * `new_email` (`reject_report`), and no other. In order: the lock's credential wipe is
-     * completed (every TOTP secret and WebAuthn credential, every session and refresh token); the
-     * account is put on the chosen address, marked verified, its password replaced by an unusable
-     * one, and a `Locked` account returned to the status it had before the report: `Inactive` or
-     * `Locked` stay so, any other status and one that was not recorded become `Active`. An account
-     * whose erasure is pending stays `Inactive`, and cancelling the erasure restores that status.
-     * An account that had no password of its own still has none. The report is resolved LAST (L3),
-     * so an unlock that fails part-way leaves it open and can simply be retried; then the reset
-     * mail is sent.
+     * completed (every TOTP secret and WebAuthn credential, every session and refresh token);
+     * then, in one transaction that requires the report to be open, the account is put on the
+     * chosen address, marked verified, its password replaced by an unusable one, and a `Locked`
+     * account returned to the status it had before the report: `Inactive` or `Locked` stay so, any
+     * other status and one that was not recorded become `Active`. An account whose erasure is
+     * pending stays `Inactive`, and cancelling the erasure restores that status. An account that
+     * had no password of its own still has none, and the report is resolved. An unlock that fails
+     * before that transaction committed leaves the report open and can simply be retried; one that
+     * loses to another reviewer changes nothing and answers `409`. Then the reset mail is sent.
      *
      * Issues `POST /api/v1/account-lock-reports/{report_id}/unlock`.
      *

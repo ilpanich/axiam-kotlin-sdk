@@ -34,6 +34,7 @@ import kotlinx.serialization.Serializable
  * @property dpopBoundAccessTokens the server's dpop_bound_access_tokens field
  * @property dpopRequireNonce the server's dpop_require_nonce field
  * @property grantTypes the server's grant_types field
+ * @property idTokenSignedResponseAlg #1109 — see the create DTO. `""` clears.
  * @property jwks X5.1 — see the create DTO. `Some("")` clears, so a client can be migrated
  *     from an inline key set to a published one.
  * @property jwksUri X5.1 — see the create DTO. `Some("")` clears.
@@ -69,6 +70,7 @@ data class UpdateOAuth2ClientRequest(
     @SerialName("dpop_bound_access_tokens") val dpopBoundAccessTokens: Boolean? = null,
     @SerialName("dpop_require_nonce") val dpopRequireNonce: Boolean? = null,
     @SerialName("grant_types") val grantTypes: List<String>? = null,
+    @SerialName("id_token_signed_response_alg") val idTokenSignedResponseAlg: String? = null,
     @SerialName("jwks") val jwks: String? = null,
     @SerialName("jwks_uri") val jwksUri: String? = null,
     @SerialName("name") val name: String? = null,

@@ -216,14 +216,20 @@ class PrivacyApi internal constructor(
      * and it takes effect on the **next UserInfo call with the token the relying party already
      * holds** — not on the next token. That is the property T8.4 asserts, and it is why the
      * release gate re-reads the record on every call rather than trusting the one taken at
-     * authorization. Withdraws every scope set consented to for this relying party, not one of
-     * them: a subject saying "stop giving my address to this app" does not mean "stop giving it
-     * under the two-scope record but carry on under the one-scope one". Answers `200` whether or
-     * not anything was there, and says how many records went. A subject who withdraws twice is not
+     * authorization. For a client that registered itself the consent is what lets it act for the
+     * user at all, so its grants from this user end too (TA-19): refresh tokens, and codes, device
+     * grants and CIBA requests not redeemed yet. An access token already issued works until it
+     * expires. An administrator's client keeps its grants, as its access never rested on the
+     * consent. Withdraws every scope set consented to for this relying party, not one of them: a
+     * subject saying "stop giving my address to this app" does not mean "stop giving it under the
+     * two-scope record but carry on under the one-scope one". Answers `200` whether or not
+     * anything was there, and says how many records went. A subject who withdraws twice is not
      * told off, and an attacker who guesses `client_id`s learns nothing from the status code —
-     * though they would have to be the subject to ask at all. A &#91;`ConsoleSignIn`&#93;, like
-     * the grant: withdrawing is the person's own act too, and a relying party holding one of its
-     * user's tokens must not be able to strip a consent the user gave another client (T-447, S-3).
+     * though they would have to be the subject to ask at all. A `503` means that it did not get
+     * through: repeating the call completes it, even if no record is left. A
+     * &#91;`ConsoleSignIn`&#93;, like the grant: withdrawing is the person's own act too, and a
+     * relying party holding one of its user's tokens must not be able to strip a consent the user
+     * gave another client (T-447, S-3).
      *
      * Issues `DELETE /api/v1/account/consents/oidc-scopes/{client_id}`.
      *

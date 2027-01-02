@@ -158,9 +158,9 @@ class DirectoryApi internal constructor(
      * The directory resolves the entry from the account's own username; the caller supplies only
      * the account. Marks the account, deletes its WebAuthn credentials and federation links,
      * revokes its `User`-type certificates and then all its sessions and OAuth2 refresh tokens
-     * (TOTP is kept): **the owner is signed out everywhere**. Idempotent: an account already
-     * linked to that entry gets `200` with `was_already_linked: true` and the revocations run
-     * again.
+     * (TOTP is kept; without it MFA is switched off, because no second factor is left): **the
+     * owner is signed out everywhere**. Idempotent: an account already linked to that entry gets
+     * `200` with `was_already_linked: true` and the revocations run again.
      *
      * Issues `POST /api/v1/tenants/{tenant_id}/directory/links`.
      *

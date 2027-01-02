@@ -9,8 +9,8 @@ import kotlinx.serialization.Serializable
 /**
  * Multi-factor authentication policy.
  *
- * @property mfaChallengeLifetimeSecs Stored and returned by the settings API, but not read by
- *     the server: the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.
+ * @property mfaChallengeLifetimeSecs Lifetime of MFA and WebAuthn challenges, at least 60
+ *     seconds and never above the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`.
  * @property mfaEnforced the server's mfa_enforced field
  */
 @Serializable

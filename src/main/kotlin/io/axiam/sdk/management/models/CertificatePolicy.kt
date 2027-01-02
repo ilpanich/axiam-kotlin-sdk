@@ -9,8 +9,10 @@ import kotlinx.serialization.Serializable
 /**
  * Certificate issuance constraints.
  *
- * @property defaultCertValidityDays the server's default_cert_validity_days field
- * @property maxCertValidityDays the server's max_cert_validity_days field
+ * @property defaultCertValidityDays Validity of a certificate whose request names none, held
+ *     to the cap.
+ * @property maxCertValidityDays The longest validity an issued certificate may have; it only
+ *     lowers the deployment's ceiling.
  * @property serverCertAllowedNames The names a `Server` certificate may be issued for (S-7,
  *     DF-001): DNS suffixes (`.lakeside.internal`, strictly below), exact hosts
  *     (`lakeside.internal`) and IP prefixes (`10.0.0.0/8`, `fd00::/8`). See

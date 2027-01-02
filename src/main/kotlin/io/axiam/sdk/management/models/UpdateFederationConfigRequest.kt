@@ -44,6 +44,14 @@ import kotlinx.serialization.json.JsonElement
  * @property clientSecret the server's client_secret field -- SECRET: redacted from toString
  *     and from every rendering except the one request body it is sent in
  * @property enabled the server's enabled field
+ * @property enforceIdpIssuer SAML only: `true` refuses responses with another issuer than
+ *     `idp_entity_id`, for a provider from before 1.10.0. It cannot be turned off again.
+ * @property extraAcsUrls SAML only: replaces the extra ACS URLs; see the create request.
+ * @property idpEntityId SAML only: the IdP's entity ID. Explicit `null` clears it, and the
+ *     next fetch of the metadata fills it again; omitted leaves it. A change is audited
+ *     (`federation.identity_source_changed`). -- NULL IS NOT ABSENT (§27.4 rule 5):
+ *     `JsonNullable.Absent` (the default) is not sent and was not received, `JsonNullable.Null` is
+ *     an explicit `null`, `JsonNullable.Value(x)` carries x.
  * @property idpMetadataSigningCertPem SAML only: the IdP metadata signing certificate (#530).
  *     Explicit `null` clears it; omitted leaves it. Clearing it is audited
  *     (`federation.metadata_signing_cert_cleared`), and so is replacing it with a different
@@ -68,6 +76,10 @@ import kotlinx.serialization.json.JsonElement
  *     `JsonNullable.Value(x)` carries x.
  * @property requirePkce Send PKCE on the authorization request.
  * @property scopes Scopes to request. Replaced wholesale; empty restores the per-kind default.
+ * @property sharedCallbackUrl Migration flag for a provider from before 1.10.0: `true` keeps
+ *     the callback URL such providers share, `false` moves this one to its own, which has to be
+ *     registered at the provider first. `true` is refused for a provider created since. A change
+ *     is audited (`federation.shared_callback_url_changed`).
  * @property tokenEndpoint OAuth2-variant token endpoint. Explicit `null` clears it. -- NULL IS
  *     NOT ABSENT (§27.4 rule 5): `JsonNullable.Absent` (the default) is not sent and was not
  *     received, `JsonNullable.Null` is an explicit `null`, `JsonNullable.Value(x)` carries x.
@@ -90,6 +102,9 @@ data class UpdateFederationConfigRequest(
     @SerialName("client_id") val clientId: String? = null,
     @SerialName("client_secret") val clientSecret: @Contextual Sensitive<String>? = null,
     @SerialName("enabled") val enabled: Boolean? = null,
+    @SerialName("enforce_idp_issuer") val enforceIdpIssuer: Boolean? = null,
+    @SerialName("extra_acs_urls") val extraAcsUrls: List<String>? = null,
+    @SerialName("idp_entity_id") val idpEntityId: JsonNullable<String> = JsonNullable.Absent,
     @SerialName("idp_metadata_signing_cert_pem") val idpMetadataSigningCertPem: JsonNullable<String> = JsonNullable.Absent,
     @SerialName("idp_signing_cert_pem") val idpSigningCertPem: JsonNullable<String> = JsonNullable.Absent,
     @SerialName("manages_accounts") val managesAccounts: Boolean? = null,
@@ -99,6 +114,7 @@ data class UpdateFederationConfigRequest(
     @SerialName("provider_slug") val providerSlug: JsonNullable<String> = JsonNullable.Absent,
     @SerialName("require_pkce") val requirePkce: Boolean? = null,
     @SerialName("scopes") val scopes: List<String>? = null,
+    @SerialName("shared_callback_url") val sharedCallbackUrl: Boolean? = null,
     @SerialName("token_endpoint") val tokenEndpoint: JsonNullable<String> = JsonNullable.Absent,
     @SerialName("token_exchange") val tokenExchange: TokenExchangeTrustRequest? = null,
     @SerialName("userinfo_endpoint") val userinfoEndpoint: JsonNullable<String> = JsonNullable.Absent,

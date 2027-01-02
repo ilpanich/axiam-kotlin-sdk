@@ -37,6 +37,11 @@ import kotlinx.serialization.json.JsonElement
  * @property clientId OAuth2 client ID registered with the external IdP.
  * @property clientSecret OAuth2 client secret registered with the external IdP. -- SECRET:
  *     redacted from toString and from every rendering except the one request body it is sent in
+ * @property extraAcsUrls SAML only: Assertion Consumer Service URLs outside AXIAM that the
+ *     signed-in link (`/api/v1/federation/saml/authn-request`) may use, compared exactly. The
+ *     server's own ACS URL needs no entry.
+ * @property idpEntityId SAML only: the IdP's entity ID, which the `Issuer` of its responses
+ *     has to equal. Omitted, it is taken from the metadata at the first sign-in.
  * @property idpMetadataSigningCertPem SAML only: the PEM certificate the IdP signs its
  *     metadata document with (#530). When set, the metadata must carry one SHA-2 signature on its
  *     `EntityDescriptor` root that verifies against it, or no sign-in starts. Omitted: the
@@ -78,6 +83,8 @@ data class CreateFederationConfigRequest(
     @SerialName("button_icon") val buttonIcon: String? = null,
     @SerialName("client_id") val clientId: String,
     @SerialName("client_secret") val clientSecret: @Contextual Sensitive<String>,
+    @SerialName("extra_acs_urls") val extraAcsUrls: List<String>? = null,
+    @SerialName("idp_entity_id") val idpEntityId: String? = null,
     @SerialName("idp_metadata_signing_cert_pem") val idpMetadataSigningCertPem: String? = null,
     @SerialName("idp_signing_cert_pem") val idpSigningCertPem: String? = null,
     @SerialName("manages_accounts") val managesAccounts: Boolean? = null,

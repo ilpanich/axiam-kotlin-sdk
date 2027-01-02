@@ -9,14 +9,15 @@ import kotlinx.serialization.Serializable
 /**
  * The CreatePgpKeyRequest schema from the server's OpenAPI document.
  *
- * @property algorithm the server's algorithm field
+ * @property algorithm `Rsa4096` when omitted. `Ed25519` can still be chosen, but NIST
+ *     disallows it for new signatures after 2027-12-31.
  * @property email Email for the OpenPGP User ID.
  * @property name the server's name field
  * @property purpose the server's purpose field
  */
 @Serializable
 data class CreatePgpKeyRequest(
-    @SerialName("algorithm") val algorithm: PgpKeyAlgorithm,
+    @SerialName("algorithm") val algorithm: PgpKeyAlgorithm? = null,
     @SerialName("email") val email: String,
     @SerialName("name") val name: String,
     @SerialName("purpose") val purpose: PgpKeyPurpose,

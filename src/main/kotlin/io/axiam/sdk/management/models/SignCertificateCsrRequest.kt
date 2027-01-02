@@ -30,7 +30,7 @@ import kotlinx.serialization.json.JsonElement
  *     string, untyped (CONTRACT.md §27.11 rule 5, contract 1.62): the text of a UUID, sent exactly
  *     as given so that a value that is not one reaches the server and its `400` is surfaced. Never
  *     `null` on the wire: an assigned `null` is the same as leaving it unset.
- * @property validityDays Validity duration in days.
+ * @property validityDays See &#91;`CreateCertificateRequest::validity_days`&#93;.
  */
 @Serializable
 data class SignCertificateCsrRequest(
@@ -40,5 +40,5 @@ data class SignCertificateCsrRequest(
     @SerialName("metadata") val metadata: JsonElement? = null,
     @SerialName("subject_alt_names") val subjectAltNames: List<SubjectAltName>? = null,
     @SerialName("user_id") val userId: String? = null,
-    @SerialName("validity_days") val validityDays: Int,
+    @SerialName("validity_days") val validityDays: Int? = null,
 )

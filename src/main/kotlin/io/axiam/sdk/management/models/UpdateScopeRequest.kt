@@ -15,7 +15,7 @@ import kotlinx.serialization.Serializable
  * need one, and no way to accidentally send a field you did not name.
  *
  * @property description the server's description field
- * @property name the server's name field
+ * @property name At most 256 bytes of UTF-8.
  */
 @Serializable
 data class UpdateScopeRequest(

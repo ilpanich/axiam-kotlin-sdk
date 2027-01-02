@@ -13,7 +13,8 @@ import kotlinx.serialization.Serializable
  *
  * @property issuerCaId An active signing CA the caller may issue from.
  * @property slot The slot to fill; it must be empty.
- * @property validityDays 1 to 730, default 365; never beyond the CA's own expiry.
+ * @property validityDays 1 to 730, default 365, both lowered by the tenant's certificate
+ *     settings; never beyond the CA's own expiry.
  */
 @Serializable
 data class IssueSamlIdpCredential(

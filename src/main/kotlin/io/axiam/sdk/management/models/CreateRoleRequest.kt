@@ -10,7 +10,9 @@ import kotlinx.serialization.Serializable
  * The CreateRoleRequest schema from the server's OpenAPI document.
  *
  * @property description the server's description field
- * @property isGlobal the server's is_global field
+ * @property isGlobal A global role applies to every resource, whatever resource its assignment
+ *     names: in the tenant it is assigned in and, assigned in the organization scope, in every
+ *     tenant of the organization that the assignment's `tenant_scope` admits.
  * @property name the server's name field
  */
 @Serializable

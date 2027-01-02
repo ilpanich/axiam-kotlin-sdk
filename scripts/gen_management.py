@@ -87,6 +87,7 @@ EXPLICIT_NULL_FIELDS = {
         "metadata_url", "idp_signing_cert_pem", "idp_metadata_signing_cert_pem",
         "provider_slug", "authorization_endpoint", "token_endpoint",
         "userinfo_endpoint", "apple_team_id", "apple_key_id", "button_icon",
+        "idp_entity_id",  # §27.19 (b)
     )),
 }
 
@@ -590,6 +591,8 @@ def sensitive_map() -> dict[str, set[str]]:
             if op["response"]["schema"] and op["sensitive_response_fields"]:
                 key = op["response"]["schema"].lstrip("[]")
                 out.setdefault(key, set()).update(op["sensitive_response_fields"])
+    # §5.2 rule 4: the proof of a second factor is a secret. The registry names no field of it.
+    out.setdefault("FactorProof", set()).update({"totp_code", "state_token"})
     return out
 
 
@@ -1100,6 +1103,17 @@ OLDER_SERVER_DEFAULTS = {
     ("FederationConfigResponse", "manages_accounts"): ("false", "older than 1.8.0", "§27.17 (p)"),
     ("TokenExchangeTrustResponse", "allowed_client_ids"): ("emptyList()", "older than 1.8.0", "§27.17 (p)"),
     ("TokenExchangeTrustResponse", "single_use"): ("false", "older than 1.8.0", "§27.17 (p)"),
+    **{
+        (schema, wire): (value, "older than 1.10.0", "§27.19")
+        for schema, wire, value in (
+            ("FederationConfigResponse", "enforce_idp_issuer", "false"),
+            ("FederationConfigResponse", "extra_acs_urls", "emptyList()"),
+            ("FederationConfigResponse", "shared_callback_url", "false"),
+            ("FederationConfigResponse", "shared_callback_url_available", "false"),
+            ("FederationCallbackUrlsResponse", "provider_spa_callback_urls", "emptyList()"),
+            ("RequestAuditHealth", "anonymous_dropped", "0L"),
+        )
+    },
 }
 
 # Records whose toString leaves members out: the addresses of a lock report are

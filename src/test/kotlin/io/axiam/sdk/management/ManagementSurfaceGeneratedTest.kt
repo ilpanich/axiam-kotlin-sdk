@@ -12,6 +12,7 @@ import io.axiam.sdk.management.models.AssignRoleToServiceAccountRequest
 import io.axiam.sdk.management.models.AssignRoleToUserRequest
 import io.axiam.sdk.management.models.AttestationMode
 import io.axiam.sdk.management.models.AuditLogEntry
+import io.axiam.sdk.management.models.AuditVerification
 import io.axiam.sdk.management.models.BindCertificate
 import io.axiam.sdk.management.models.CaCertificate
 import io.axiam.sdk.management.models.Certificate
@@ -88,7 +89,6 @@ import io.axiam.sdk.management.models.Organization
 import io.axiam.sdk.management.models.ParseSamlSpMetadata
 import io.axiam.sdk.management.models.Permission
 import io.axiam.sdk.management.models.PgpKey
-import io.axiam.sdk.management.models.PgpKeyAlgorithm
 import io.axiam.sdk.management.models.PgpKeyPurpose
 import io.axiam.sdk.management.models.PolicyResponse
 import io.axiam.sdk.management.models.ProviderConfigSmtp
@@ -932,7 +932,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `certificates generate`() = runTest {
         val body = "{\"cert_type\": \"User\", \"created_at\": \"2026-08-26T00:00:00Z\", \"fingerprint\": \"example\", \"id\": \"11111111-1111-4111-8111-111111111111\", \"issuer_ca_id\": \"11111111-1111-4111-8111-111111111111\", \"key_algorithm\": \"Rsa4096\", \"metadata\": null, \"not_after\": \"2026-08-26T00:00:00Z\", \"not_before\": \"2026-08-26T00:00:00Z\", \"private_key_pem\": \"example\", \"public_cert_pem\": \"example\", \"status\": \"Active\", \"subject\": \"example\", \"tenant_id\": \"11111111-1111-4111-8111-111111111111\"}"
         mount("POST", "/api/v1/certificates", 201, body)
-        val result = client.management().certificates().generate(body = CreateCertificateRequest(certType = CertificateType.USER, issuerCaId = EXAMPLE_ID, keyAlgorithm = KeyAlgorithm.RSA4096, subject = "example", validityDays = 1))
+        val result = client.management().certificates().generate(body = CreateCertificateRequest(certType = CertificateType.USER, issuerCaId = EXAMPLE_ID, subject = "example"))
         assertDecodedEveryField(result, GeneratedCertificate.serializer(), body)
     }
 
@@ -941,7 +941,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `certificates sign_csr`() = runTest {
         val body = "{\"cert_type\": \"User\", \"created_at\": \"2026-08-26T00:00:00Z\", \"fingerprint\": \"example\", \"id\": \"11111111-1111-4111-8111-111111111111\", \"issuer_ca_id\": \"11111111-1111-4111-8111-111111111111\", \"key_algorithm\": \"Rsa4096\", \"metadata\": null, \"not_after\": \"2026-08-26T00:00:00Z\", \"not_before\": \"2026-08-26T00:00:00Z\", \"public_cert_pem\": \"example\", \"status\": \"Active\", \"subject\": \"example\", \"tenant_id\": \"11111111-1111-4111-8111-111111111111\"}"
         mount("POST", "/api/v1/certificates/sign-csr", 201, body)
-        val result = client.management().certificates().signCsr(body = SignCertificateCsrRequest(certType = CertificateType.USER, csrPem = "example", issuerCaId = EXAMPLE_ID, validityDays = 1))
+        val result = client.management().certificates().signCsr(body = SignCertificateCsrRequest(certType = CertificateType.USER, csrPem = "example", issuerCaId = EXAMPLE_ID))
         assertDecodedEveryField(result, Certificate.serializer(), body)
     }
 
@@ -1074,7 +1074,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     fun `pgp_keys generate`() = runTest {
         val body = "{\"algorithm\": \"Rsa4096\", \"created_at\": \"2026-08-26T00:00:00Z\", \"fingerprint\": \"example\", \"id\": \"11111111-1111-4111-8111-111111111111\", \"name\": \"example\", \"public_key_armored\": \"example\", \"purpose\": \"AuditSigning\", \"status\": \"Active\", \"tenant_id\": \"11111111-1111-4111-8111-111111111111\"}"
         mount("POST", "/api/v1/pgp-keys", 201, body)
-        val result = client.management().pgpKeys().generate(body = CreatePgpKeyRequest(algorithm = PgpKeyAlgorithm.RSA4096, email = "example", name = "example", purpose = PgpKeyPurpose.AUDIT_SIGNING))
+        val result = client.management().pgpKeys().generate(body = CreatePgpKeyRequest(email = "example", name = "example", purpose = PgpKeyPurpose.AUDIT_SIGNING))
         assertDecodedEveryField(result, GeneratedPgpKey.serializer(), body)
     }
 
@@ -1237,7 +1237,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     /** Exercises federation.list_configs. */
     @Test
     fun `federation list_configs`() = runTest {
-        val body = "{\"items\": [{\"allow_sha1_signatures\": true, \"allow_tenant_inheritance\": true, \"allowed_algorithms\": [], \"allowed_issuer_tenants\": [], \"attribute_map\": null, \"client_id\": \"example\", \"created_at\": \"2026-08-26T00:00:00Z\", \"effective_scopes\": [], \"enabled\": true, \"has_bundled_mark\": true, \"id\": \"11111111-1111-4111-8111-111111111111\", \"manages_accounts\": true, \"mints_client_secret\": true, \"native_login\": {\"client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1}, \"pkce_required\": true, \"protocol\": \"example\", \"provider\": \"example\", \"provider_kind\": \"example\", \"scopes\": [], \"tenant_id\": \"11111111-1111-4111-8111-111111111111\", \"token_exchange\": {\"accepted_audiences\": [], \"allowed_client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1, \"scope_map\": {}, \"single_use\": true, \"subject_mapping\": \"example\"}, \"updated_at\": \"2026-08-26T00:00:00Z\"}], \"total\": 1, \"offset\": 0, \"limit\": 200}"
+        val body = "{\"items\": [{\"allow_sha1_signatures\": true, \"allow_tenant_inheritance\": true, \"allowed_algorithms\": [], \"allowed_issuer_tenants\": [], \"attribute_map\": null, \"client_id\": \"example\", \"created_at\": \"2026-08-26T00:00:00Z\", \"effective_scopes\": [], \"enabled\": true, \"enforce_idp_issuer\": true, \"extra_acs_urls\": [], \"has_bundled_mark\": true, \"id\": \"11111111-1111-4111-8111-111111111111\", \"manages_accounts\": true, \"mints_client_secret\": true, \"native_login\": {\"client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1}, \"pkce_required\": true, \"protocol\": \"example\", \"provider\": \"example\", \"provider_kind\": \"example\", \"scopes\": [], \"shared_callback_url\": true, \"shared_callback_url_available\": true, \"tenant_id\": \"11111111-1111-4111-8111-111111111111\", \"token_exchange\": {\"accepted_audiences\": [], \"allowed_client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1, \"scope_map\": {}, \"single_use\": true, \"subject_mapping\": \"example\"}, \"updated_at\": \"2026-08-26T00:00:00Z\"}], \"total\": 1, \"offset\": 0, \"limit\": 200}"
         mount("GET", "/api/v1/federation-configs", 200, body)
         val result = client.management().federation().listConfigs(page = PageRequest.of(50))
         val item = (Json.parseToJsonElement(body) as JsonObject)["items"]!!.jsonArray.first().toString()
@@ -1249,7 +1249,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     /** Exercises federation.create_config. */
     @Test
     fun `federation create_config`() = runTest {
-        val body = "{\"allow_sha1_signatures\": true, \"allow_tenant_inheritance\": true, \"allowed_algorithms\": [], \"allowed_issuer_tenants\": [], \"attribute_map\": null, \"client_id\": \"example\", \"created_at\": \"2026-08-26T00:00:00Z\", \"effective_scopes\": [], \"enabled\": true, \"has_bundled_mark\": true, \"id\": \"11111111-1111-4111-8111-111111111111\", \"manages_accounts\": true, \"mints_client_secret\": true, \"native_login\": {\"client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1}, \"pkce_required\": true, \"protocol\": \"example\", \"provider\": \"example\", \"provider_kind\": \"example\", \"scopes\": [], \"tenant_id\": \"11111111-1111-4111-8111-111111111111\", \"token_exchange\": {\"accepted_audiences\": [], \"allowed_client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1, \"scope_map\": {}, \"single_use\": true, \"subject_mapping\": \"example\"}, \"updated_at\": \"2026-08-26T00:00:00Z\"}"
+        val body = "{\"allow_sha1_signatures\": true, \"allow_tenant_inheritance\": true, \"allowed_algorithms\": [], \"allowed_issuer_tenants\": [], \"attribute_map\": null, \"client_id\": \"example\", \"created_at\": \"2026-08-26T00:00:00Z\", \"effective_scopes\": [], \"enabled\": true, \"enforce_idp_issuer\": true, \"extra_acs_urls\": [], \"has_bundled_mark\": true, \"id\": \"11111111-1111-4111-8111-111111111111\", \"manages_accounts\": true, \"mints_client_secret\": true, \"native_login\": {\"client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1}, \"pkce_required\": true, \"protocol\": \"example\", \"provider\": \"example\", \"provider_kind\": \"example\", \"scopes\": [], \"shared_callback_url\": true, \"shared_callback_url_available\": true, \"tenant_id\": \"11111111-1111-4111-8111-111111111111\", \"token_exchange\": {\"accepted_audiences\": [], \"allowed_client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1, \"scope_map\": {}, \"single_use\": true, \"subject_mapping\": \"example\"}, \"updated_at\": \"2026-08-26T00:00:00Z\"}"
         mount("POST", "/api/v1/federation-configs", 201, body)
         val result = client.management().federation().createConfig(body = CreateFederationConfigRequest(clientId = "example", clientSecret = Sensitive.of("example"), protocol = "example", provider = "example"))
         assertDecodedEveryField(result, FederationConfigResponse.serializer(), body)
@@ -1258,7 +1258,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     /** Exercises federation.get_config. */
     @Test
     fun `federation get_config`() = runTest {
-        val body = "{\"allow_sha1_signatures\": true, \"allow_tenant_inheritance\": true, \"allowed_algorithms\": [], \"allowed_issuer_tenants\": [], \"attribute_map\": null, \"client_id\": \"example\", \"created_at\": \"2026-08-26T00:00:00Z\", \"effective_scopes\": [], \"enabled\": true, \"has_bundled_mark\": true, \"id\": \"11111111-1111-4111-8111-111111111111\", \"manages_accounts\": true, \"mints_client_secret\": true, \"native_login\": {\"client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1}, \"pkce_required\": true, \"protocol\": \"example\", \"provider\": \"example\", \"provider_kind\": \"example\", \"scopes\": [], \"tenant_id\": \"11111111-1111-4111-8111-111111111111\", \"token_exchange\": {\"accepted_audiences\": [], \"allowed_client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1, \"scope_map\": {}, \"single_use\": true, \"subject_mapping\": \"example\"}, \"updated_at\": \"2026-08-26T00:00:00Z\"}"
+        val body = "{\"allow_sha1_signatures\": true, \"allow_tenant_inheritance\": true, \"allowed_algorithms\": [], \"allowed_issuer_tenants\": [], \"attribute_map\": null, \"client_id\": \"example\", \"created_at\": \"2026-08-26T00:00:00Z\", \"effective_scopes\": [], \"enabled\": true, \"enforce_idp_issuer\": true, \"extra_acs_urls\": [], \"has_bundled_mark\": true, \"id\": \"11111111-1111-4111-8111-111111111111\", \"manages_accounts\": true, \"mints_client_secret\": true, \"native_login\": {\"client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1}, \"pkce_required\": true, \"protocol\": \"example\", \"provider\": \"example\", \"provider_kind\": \"example\", \"scopes\": [], \"shared_callback_url\": true, \"shared_callback_url_available\": true, \"tenant_id\": \"11111111-1111-4111-8111-111111111111\", \"token_exchange\": {\"accepted_audiences\": [], \"allowed_client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1, \"scope_map\": {}, \"single_use\": true, \"subject_mapping\": \"example\"}, \"updated_at\": \"2026-08-26T00:00:00Z\"}"
         mount("GET", "/api/v1/federation-configs/$EXAMPLE_ID", 200, body)
         val result = client.management().federation().getConfig(id = EXAMPLE_ID)
         assertDecodedEveryField(result, FederationConfigResponse.serializer(), body)
@@ -1267,7 +1267,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     /** Exercises federation.update_config. */
     @Test
     fun `federation update_config`() = runTest {
-        val body = "{\"allow_sha1_signatures\": true, \"allow_tenant_inheritance\": true, \"allowed_algorithms\": [], \"allowed_issuer_tenants\": [], \"attribute_map\": null, \"client_id\": \"example\", \"created_at\": \"2026-08-26T00:00:00Z\", \"effective_scopes\": [], \"enabled\": true, \"has_bundled_mark\": true, \"id\": \"11111111-1111-4111-8111-111111111111\", \"manages_accounts\": true, \"mints_client_secret\": true, \"native_login\": {\"client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1}, \"pkce_required\": true, \"protocol\": \"example\", \"provider\": \"example\", \"provider_kind\": \"example\", \"scopes\": [], \"tenant_id\": \"11111111-1111-4111-8111-111111111111\", \"token_exchange\": {\"accepted_audiences\": [], \"allowed_client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1, \"scope_map\": {}, \"single_use\": true, \"subject_mapping\": \"example\"}, \"updated_at\": \"2026-08-26T00:00:00Z\"}"
+        val body = "{\"allow_sha1_signatures\": true, \"allow_tenant_inheritance\": true, \"allowed_algorithms\": [], \"allowed_issuer_tenants\": [], \"attribute_map\": null, \"client_id\": \"example\", \"created_at\": \"2026-08-26T00:00:00Z\", \"effective_scopes\": [], \"enabled\": true, \"enforce_idp_issuer\": true, \"extra_acs_urls\": [], \"has_bundled_mark\": true, \"id\": \"11111111-1111-4111-8111-111111111111\", \"manages_accounts\": true, \"mints_client_secret\": true, \"native_login\": {\"client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1}, \"pkce_required\": true, \"protocol\": \"example\", \"provider\": \"example\", \"provider_kind\": \"example\", \"scopes\": [], \"shared_callback_url\": true, \"shared_callback_url_available\": true, \"tenant_id\": \"11111111-1111-4111-8111-111111111111\", \"token_exchange\": {\"accepted_audiences\": [], \"allowed_client_ids\": [], \"enabled\": true, \"max_token_age_secs\": 1, \"scope_map\": {}, \"single_use\": true, \"subject_mapping\": \"example\"}, \"updated_at\": \"2026-08-26T00:00:00Z\"}"
         mount("PUT", "/api/v1/federation-configs/$EXAMPLE_ID", 200, body)
         val result = client.management().federation().updateConfig(id = EXAMPLE_ID, body = UpdateFederationConfigRequest(clientSecret = Sensitive.of("example")))
         assertDecodedEveryField(result, FederationConfigResponse.serializer(), body)
@@ -2074,6 +2074,24 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
         client.management().audit().listSystemAll(actorId = null, action = null, outcome = null, resourceId = null, from = null, to = null)
     }
 
+    /** Exercises audit.verify. */
+    @Test
+    fun `audit verify`() = runTest {
+        val body = "{\"batches_verified\": 1, \"findings\": [], \"rows_aged_out\": 1, \"rows_pending\": 1, \"rows_verified\": 1, \"signing_enabled\": true}"
+        mount("GET", "/api/v1/audit-logs/verify", 200, body)
+        val result = client.management().audit().verify(from = null, to = null, cursor = null)
+        assertDecodedEveryField(result, AuditVerification.serializer(), body)
+    }
+
+    /** Exercises audit.verify_system. */
+    @Test
+    fun `audit verify_system`() = runTest {
+        val body = "{\"batches_verified\": 1, \"findings\": [], \"rows_aged_out\": 1, \"rows_pending\": 1, \"rows_verified\": 1, \"signing_enabled\": true}"
+        mount("GET", "/api/v1/audit-logs/system/verify", 200, body)
+        val result = client.management().audit().verifySystem(from = null, to = null, cursor = null)
+        assertDecodedEveryField(result, AuditVerification.serializer(), body)
+    }
+
     /** Exercises privacy.request_export. */
     @Test
     fun `privacy request_export`() = runTest {
@@ -2358,7 +2376,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
     }
 
     /**
-     * §27.9: a partial regeneration must fail here, not ship 209 of 216.
+     * §27.9: a partial regeneration must fail here, not ship 211 of 218.
      *
      * Asserting the whole set rather than the count catches a regeneration that dropped one
      * operation and gained another.
@@ -2368,6 +2386,8 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
         val exercised = listOf(
             "audit.list",
             "audit.list_system",
+            "audit.verify",
+            "audit.verify_system",
             "ca_certificates.generate",
             "ca_certificates.generate_signing_ca",
             "ca_certificates.get",
@@ -2583,7 +2603,7 @@ class ManagementSurfaceGeneratedTest : ManagementTestBase() {
             "webhooks.list",
             "webhooks.update",
         )
-        assertEquals(216, exercised.size,
+        assertEquals(218, exercised.size,
             "the generated surface must reach every operation the registry declares")
         assertEquals(expectedSurface(), exercised,
             "the generated surface and the registry must name the same operations")

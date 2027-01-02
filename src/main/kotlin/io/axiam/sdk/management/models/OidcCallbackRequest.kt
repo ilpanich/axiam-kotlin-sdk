@@ -11,8 +11,12 @@ import kotlinx.serialization.Serializable
 /**
  * The OidcCallbackRequest schema from the server's OpenAPI document.
  *
+ * @property callbackConfigId The provider id at the end of the callback path the browser came
+ *     back to (T-65). Required when the provider has a callback URL of its own.
  * @property code Authorization code returned by the external IdP.
  * @property configId ID of the federation config used in the authorization request.
+ * @property iss The `iss` parameter of the provider's answer (RFC 9207), as received. Required
+ *     when the provider announces that it sends it.
  * @property nonce Client-supplied nonce (SECHRD-07/D-04: retained for backward compatibility
  *     with older callers, but IGNORED for verification — `expected_nonce` always comes from the
  *     server-side `FederationLoginState` row looked up via `state`, never from this field).
@@ -23,8 +27,10 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class OidcCallbackRequest(
+    @SerialName("callback_config_id") val callbackConfigId: @Serializable(with = UuidSerializer::class) UUID? = null,
     @SerialName("code") val code: String,
     @SerialName("config_id") val configId: @Serializable(with = UuidSerializer::class) UUID,
+    @SerialName("iss") val iss: String? = null,
     @SerialName("nonce") val nonce: String,
     @SerialName("redirect_uri") val redirectUri: String,
     @SerialName("state") val state: String,

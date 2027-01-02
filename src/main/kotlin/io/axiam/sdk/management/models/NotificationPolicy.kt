@@ -9,8 +9,7 @@ import kotlinx.serialization.Serializable
 /**
  * Admin notification preferences.
  *
- * @property adminNotificationsEnabled Stored and returned by the settings API, but not read by
- *     the server: the tenant's notification rules decide what is mailed.
+ * @property adminNotificationsEnabled Whether the tenant's notification rules send mail.
  */
 @Serializable
 data class NotificationPolicy(

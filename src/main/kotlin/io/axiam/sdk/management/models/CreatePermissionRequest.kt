@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
 /**
  * The CreatePermissionRequest schema from the server's OpenAPI document.
  *
- * @property action the server's action field
+ * @property action At most 256 bytes of UTF-8.
  * @property description the server's description field
  */
 @Serializable
