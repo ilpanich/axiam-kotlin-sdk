@@ -304,10 +304,10 @@ class SessionState(
             signOut()
             return@synchronized null
         }
-        val current = cachedAccessToken()
-        val access = refreshableAccessToken()
-        val claims = access?.let { decodeUnverifiedClaims(it) }
-        val usable = current != null &&
+        val access = cachedAccessToken()
+        // the ids a refresh names outlive the access cookie
+        val claims = refreshableAccessToken()?.let { decodeUnverifiedClaims(it) }
+        val usable = access != null &&
             (claims == null || claims.exp <= 0 || claims.exp * 1000L > System.currentTimeMillis())
         val jar = okhttp3.JavaNetCookieJar(cookieManager)
         val departure = Departure(

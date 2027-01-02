@@ -1049,7 +1049,7 @@ class AxiamClient private constructor(
         if (running != null) {
             // never spend the same single-use refresh token twice
             refreshed = true
-            current = renewedBy(departure, running, needed = !departure.usable)
+            current = renewedBy(departure, running, needed = departure.access == null)
         } else if (!departure.usable && departure.canRefresh) {
             refreshed = true
             current = renewedBy(departure, refreshDetached(departure), needed = true)
@@ -1071,7 +1071,7 @@ class AxiamClient private constructor(
 
     /**
      * The credentials to log out with after [refresh]. A refresh that failed, a `401` included, is
-     * reported when it is [needed]; else the access token held is used.
+     * reported when it is [needed]; else the access token held is used, an expired one included.
      */
     private suspend fun renewedBy(
         departure: Departure,

@@ -1278,6 +1278,34 @@ class SessionMatrixTest {
         }
     }
 
+    /** §9 rule 9: after a running refresh that fails, the logout goes once with the token held. */
+    @Test
+    fun row17_aRunningRefreshThatFailsLeavesTheHeldTokenToTheLogout() {
+        for (status in listOf(401, 500)) {
+            val stale = token("a", exp = 1)
+            server.answerOnce(
+                LOGIN,
+                server.session("a").setHeader("Set-Cookie", "axiam_access=$stale; Path=/")
+                    .addHeader("Set-Cookie", "axiam_refresh=r-a; Path=$REFRESH"),
+            )
+            val client = signedInAsA()
+            server.requests.clear()
+            val gate = server.hold(REFRESH)
+            gate.answer = MockResponse().setResponseCode(status)
+            val refresh = bg { client.refresh() }
+            gate.await()
+            val logout = bg { client.logout() }
+            Thread.sleep(200)
+            gate.release()
+
+            assertNull(failureOf(logout), "$status")
+            failureOf(refresh)
+            assertEquals(listOf(REFRESH, LOGOUT), sessionCalls(), "$status")
+            assertLoggedOutWith(stale, "c-a")
+            client.close()
+        }
+    }
+
     @Test
     fun row17_theRefreshAheadOfALogoutCommitsNothing() {
         val client = signedInWithAnExpiredCookie()
@@ -1535,6 +1563,45 @@ class SessionMatrixTest {
             assertEquals(emptyList<String>(), server.requests.map { it.path }, name)
             assertTrue(error is NetworkError, "$name: $error")
             assertNoCredential(client)
+        }
+    }
+
+    /** §18.1 rule 4, for the OIDC, SSO and UMA calls that sign nobody in. */
+    @Test
+    fun row25_aClosedClientSendsNoOtherRequest() {
+        val token = Sensitive.of("t")
+        val calls = mapOf<String, suspend (AxiamClient) -> Unit>(
+            "oidcDiscover" to { it.oidcDiscover() },
+            "introspect" to { it.introspect(io.axiam.sdk.oidc.IntrospectParams(token, tenantId = TENANT)) },
+            "revoke" to { it.revoke(io.axiam.sdk.oidc.RevokeParams(token, tenantId = TENANT)) },
+            "ssoStart" to { it.ssoStart(io.axiam.sdk.oidc.SsoStartParams(TENANT, "https://app.example.com/cb")) },
+            "ssoStartOauth2" to {
+                it.ssoStartOauth2(io.axiam.sdk.oidc.SsoStartOauth2Params(TENANT, "https://app.example.com/cb"))
+            },
+            "ssoProviders" to { it.ssoProviders() },
+            "deviceAuthorize" to { it.deviceAuthorize(io.axiam.sdk.oidc.DeviceAuthorizeParams(tenantId = TENANT)) },
+            "tokenExchange" to {
+                it.tokenExchange(
+                    io.axiam.sdk.oidc.TokenExchangeParams(
+                        token, "urn:ietf:params:oauth:token-type:access_token", tenantId = TENANT,
+                    ),
+                )
+            },
+            "umaListResources" to { it.umaListResources(token) },
+            "umaReadResource" to { it.umaReadResource(token, TENANT) },
+            "umaDeleteResource" to { it.umaDeleteResource(token, TENANT) },
+            "umaRequestTicket" to { it.umaRequestTicket(token, emptyList()) },
+            "logoutUrl" to { it.logoutUrl(io.axiam.sdk.oidc.LogoutUrlParams(token)) },
+            "verifyLogoutToken" to { it.verifyLogoutToken("a.b.c") },
+        )
+        val client = builder().oidcClientId("c").oidcClientSecret(Redaction.randomHex()).build()
+        client.close()
+        for ((name, call) in calls) {
+            server.requests.clear()
+            val error = failureOf(bg { call(client) })
+
+            assertEquals(emptyList<String>(), server.requests.map { it.path }, name)
+            assertTrue(error is NetworkError && error.message!!.contains("client is closed"), "$name: $error")
         }
     }
 }

@@ -169,8 +169,8 @@ public class ReactorServeOptions(
  *    `hmac_signature` read as `null`);
  * 3. decodes the body once, and checks `key_version`, `tenant_id`, `issued_at`
  *    against the freshness window in both directions, and `nonce` against a seen-set;
- * 5. *then* calls the handler, waiting no longer than the event's `timeout_ms`;
- * 6. signs the reply with the same tenant subkey and publishes it to the
+ * 4. *then* calls the handler, waiting no longer than the event's `timeout_ms`;
+ * 5. signs the reply with the same tenant subkey and publishes it to the
  *    delivery's `reply_to` queue, echoing `correlation_id` both as an AMQP
  *    property and — the one the server authenticates — inside the signed body.
  *

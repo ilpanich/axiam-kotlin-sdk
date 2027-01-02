@@ -65,6 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ssoComplete`, `ssoCompleteOauth2`, `ssoCompleteHandoff`, `loginClientCredentials`,
   `loginWithProviderIdToken` and `deviceLogin` on a closed client throw `NetworkError` and send nothing;
   the three `ssoComplete*` calls signed it in again.
+  So do `oidcDiscover`, `introspect`, `revoke`, `ssoStart`, `ssoStartOauth2`, `ssoProviders`,
+  `deviceAuthorize`, `tokenExchange`, `logoutUrl`, `verifyLogoutToken` and the UMA calls.
+- `logout()` whose session has a running refresh that fails is still sent once with the access token
+  held, an expired one included (contract 1.77, §9 rule 9).
 - Conformance statement: contract 1.77.
 
 ## [1.9.0] - 2026-12-31
