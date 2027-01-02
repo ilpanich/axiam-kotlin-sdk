@@ -1769,7 +1769,7 @@ internal class OidcSupport(
     /** `GET /uma2/rreg/resource_set/{id}` — read a resource set (§20.1). */
     suspend fun umaReadResource(pat: Sensitive<String>, resourceId: String): ResourceSet =
         resourceSetFromJson(
-            umaProtectionJson("GET", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, null, "uma resource read failed")!!,
+            umaProtectionJson("GET", resourceSetPath(resourceId), pat, null, "uma resource read failed")!!,
         )
 
     /**
@@ -1787,14 +1787,14 @@ internal class OidcSupport(
     ): ResourceSet =
         resourceSetFromJson(
             umaProtectionJson(
-                "PUT", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, umaResourcePayload(resource),
+                "PUT", resourceSetPath(resourceId), pat, umaResourcePayload(resource),
                 "uma resource update failed",
             )!!,
         )
 
     /** `DELETE /uma2/rreg/resource_set/{id}` — deregister (§20.1). */
     suspend fun umaDeleteResource(pat: Sensitive<String>, resourceId: String) {
-        umaProtectionJson("DELETE", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, null, "uma resource delete failed")
+        umaProtectionJson("DELETE", resourceSetPath(resourceId), pat, null, "uma resource delete failed")
     }
 
     /**
@@ -1959,6 +1959,14 @@ internal class OidcSupport(
      * `client_id` that minted it — and this client's session is usually a
      * *user* session (§20.2 rule 1).
      */
+    /** §27.4 rule 2: a resource set id is a UUID, refused before any request when it is not. */
+    private fun resourceSetPath(resourceId: String): String {
+        if (!UUID_FORM.matches(resourceId)) {
+            throw ValidationError("uma: resource_id must be a UUID in its 36-character form (CONTRACT.md §27.4 rule 2)")
+        }
+        return "$RREG_PATH/$resourceId"
+    }
+
     private suspend fun umaProtectionJson(
         method: String,
         path: String,
@@ -2013,7 +2021,9 @@ internal class OidcSupport(
         }
         val request = Request.Builder()
             .url(baseUrl + path)
+            // §20 (contract 1.77): the PAT is the only credential here, never the client's session.
             .header("Authorization", "Bearer ${pat.expose()}")
+            .header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
             .method(
                 method,
                 if (method == "GET") payload else OneShotBody(payload ?: ByteArray(0).toRequestBody(null)),
@@ -2576,6 +2586,8 @@ internal class OidcSupport(
     }
 
     companion object {
+        private val UUID_FORM = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
         /** Path of the OIDC discovery document, relative to the client base URL. */
         const val DISCOVERY_PATH: String = "/.well-known/openid-configuration"
 

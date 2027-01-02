@@ -528,6 +528,79 @@ class ConformanceVectorsTest {
         }
     }
 
+    // ------------------------------------------------------------------ authz_limits (TA-48b)
+
+    @Test
+    fun `authz_limits`() {
+        val resource = "77777777-7777-4777-8777-777777777777"
+        each("authz_limits") { case ->
+            val value = case.text("value")
+            MockWebServer().use { server ->
+                server.start()
+                TestSupport.clientFor(server).use { client ->
+                    server.enqueue(TestSupport.json(200, """{"allowed":true}"""))
+                    server.enqueue(TestSupport.json(200, """{"results":[{"allowed":true}]}"""))
+                    val calls: List<() -> Unit> = listOf(
+                        { runBlocking { client.checkAccess(value, resource) } },
+                        { runBlocking { client.batchCheck(listOf(AccessCheck("read", resource, value))) } },
+                    )
+                    calls.forEach { expectOutcome(case.text("expect"), it) }
+                    assertEquals(if (case.text("expect") == "accept") 2 else 0, server.requestCount)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a long batch is split into requests of at most 100 in order`() {
+        MockWebServer().use { server ->
+            server.start()
+            fun answer(n: Int) = TestSupport.json(
+                200, """{"results":[${List(n) { "{\"allowed\":true,\"reason\":\"$n\"}" }.joinToString(",")}]}""",
+            )
+            val checks = List(150) { AccessCheck("a$it", "77777777-7777-4777-8777-777777777777") }
+            TestSupport.clientFor(server).use { client ->
+                server.enqueue(answer(100))
+                server.enqueue(answer(50))
+                val results = runBlocking { client.batchCheck(checks) }
+                assertEquals(150, results.size)
+                assertEquals("50", results.last().reason)
+                assertTrue("\"a99\"" in server.takeRequest().body.readUtf8())
+                assertTrue("\"a100\"" in server.takeRequest().body.readUtf8())
+                // One of several requests failing fails the whole call, and so does a short list.
+                server.enqueue(answer(100))
+                server.enqueue(TestSupport.json(400, "{}"))
+                assertThrows(AxiamException::class.java) { runBlocking { client.batchCheck(checks) } }
+                server.enqueue(answer(1))
+                assertThrows(AxiamException::class.java) { runBlocking { client.batchCheck(checks.take(2)) } }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ management_ids (TA-48b)
+
+    /** The management operations take `UUID`; the resource sets of §20 are where an id is text. */
+    @Test
+    fun `management_ids`() {
+        val pat = Sensitive.of("pat")
+        each("management_ids") { case ->
+            val value = case.text("value")
+            MockWebServer().use { server ->
+                server.start()
+                TestSupport.clientFor(server).use { client ->
+                    val set = """{"_id":"x","name":"n","resource_scopes":[]}"""
+                    repeat(2) { server.enqueue(TestSupport.json(200, set)) }
+                    val calls: List<() -> Unit> = listOf(
+                        { runBlocking { client.umaReadResource(pat, value) } },
+                        { runBlocking { client.umaDeleteResource(pat, value) } },
+                    )
+                    calls.forEach { expectOutcome(case.text("expect"), it) }
+                    assertEquals(if (case.text("expect") == "accept") 2 else 0, server.requestCount)
+                }
+            }
+        }
+    }
+
     private fun hex(value: String): ByteArray =
         ByteArray(value.length / 2) { value.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 

@@ -1,6 +1,7 @@
 package io.axiam.sdk
 
 import io.axiam.sdk.errors.AuthError
+import io.axiam.sdk.errors.AxiamException
 import io.axiam.sdk.errors.NetworkError
 import io.axiam.sdk.mcp.isMetadataDocumentRequest
 import io.axiam.sdk.mcp.mcpGuardChallenges
@@ -98,5 +99,26 @@ class TransportPolicyTest {
         assertEquals(true, isMetadataDocumentRequest(root, "GET", "/.well-known/oauth-protected-resource"))
         val below = challenges("https://mcp.example.test/.well-known/oauth-protected-resource/mcp")
         assertEquals(true, isMetadataDocumentRequest(below, "GET", "/.well-known/oauth-protected-resource/mcp"))
+    }
+
+    @Test
+    fun `a Protection API call carries the PAT and nothing of the session`() {
+        MockWebServer().use { server ->
+            server.enqueue(TestSupport.loginOkResponse())
+            server.start()
+            TestSupport.clientFor(server).use { client ->
+                runBlocking { client.login("a@example.test", "hunter2hunter2") }
+                server.takeRequest()
+                server.enqueue(TestSupport.json(401, "{}"))
+                assertThrows(AxiamException::class.java) {
+                    runBlocking { client.umaListResources(Sensitive.of("pat-1")) }
+                }
+                val sent = server.takeRequest(5, TimeUnit.SECONDS)!!
+                assertEquals("Bearer pat-1", sent.getHeader("Authorization"))
+                assertNull(sent.getHeader("Cookie"))
+                assertNull(sent.getHeader("X-CSRF-Token"))
+                assertEquals(2, server.requestCount, "no refresh")
+            }
+        }
     }
 }

@@ -19,6 +19,7 @@ import io.axiam.sdk.errors.AxiamException
 import io.axiam.sdk.errors.AuthzError
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.internal.AuthHeaderInterceptor
 import io.axiam.sdk.internal.GuardPolicy
 import io.axiam.sdk.internal.JwksVerifier
@@ -1600,6 +1601,7 @@ class AxiamClient private constructor(
         scope: String?,
     ): AccessResult {
         ensureOpen()
+        requireWithinLimits(action, scope)
 
         // §17: consult the memo first. Disabled by default, in which case this
         // is one map lookup that always misses.
@@ -1638,6 +1640,22 @@ class AxiamClient private constructor(
      * results are returned in the same order as [checks].
      */
     suspend fun batchCheck(checks: List<AccessCheck>): List<AccessResult> {
+        checks.forEach { requireWithinLimits(it.action, it.scope) }
+        // §11.2 rule 15: the server evaluates at most 100 items a request. A failure of one fails the call.
+        if (checks.size <= MAX_BATCH_ITEMS) return batchCheckRequest(checks)
+        return checks.chunked(MAX_BATCH_ITEMS).flatMap { batchCheckRequest(it) }
+    }
+
+    /** §11.2 rule 15: a name over 256 bytes of UTF-8 is refused here, never cut. */
+    private fun requireWithinLimits(action: String, scope: String?) {
+        for ((name, value) in listOf("action" to action, "scope" to scope)) {
+            if (value != null && value.toByteArray(Charsets.UTF_8).size > MAX_NAME_BYTES) {
+                throw ValidationError("$name is longer than $MAX_NAME_BYTES bytes of UTF-8 (CONTRACT.md §11.2 rule 15)")
+            }
+        }
+    }
+
+    private suspend fun batchCheckRequest(checks: List<AccessCheck>): List<AccessResult> {
         val body = buildJsonObject {
             put(
                 "checks",
@@ -1658,7 +1676,7 @@ class AxiamClient private constructor(
                 throw ErrorMapper.fromHttpStatus(it.code, "batchCheck failed", it)
             }
             val wire = readJson(it)
-            return wire["results"]?.jsonArray?.map { element ->
+            val results = wire["results"]?.jsonArray?.map { element ->
                 val obj = element.jsonObject
                 AccessResult(
                     allowed = obj["allowed"]?.jsonPrimitive?.boolean ?: false,
@@ -1666,6 +1684,11 @@ class AxiamClient private constructor(
                     reasonCode = obj["reason_code"]?.jsonPrimitive?.contentOrNull(),
                 )
             } ?: emptyList()
+            // Results are read by position, so a short or long list answers the wrong checks.
+            if (results.size != checks.size) {
+                throw NetworkError("batchCheck: the server answered ${results.size} results for ${checks.size} checks")
+            }
+            return results
         }
     }
 
@@ -4046,6 +4069,8 @@ class AxiamClient private constructor(
         private const val LOGOUT_PATH = "/api/v1/auth/logout"
         private const val DEVICE_AUTH_PATH = "/api/v1/auth/device"
         private const val WEBAUTHN_REGISTER_START_PATH = "/api/v1/auth/webauthn/register/start"
+        private const val MAX_BATCH_ITEMS = 100
+        private const val MAX_NAME_BYTES = 256
         private const val WEBAUTHN_STEP_UP_START_PATH = "/api/v1/auth/webauthn/step-up/start"
         private const val WEBAUTHN_REGISTER_FINISH_PATH = "/api/v1/auth/webauthn/register/finish"
         private const val WEBAUTHN_AUTH_START_PATH = "/api/v1/auth/webauthn/authenticate/start"
