@@ -32,6 +32,7 @@ import io.axiam.sdk.management.models.RadiusServiceType
 import io.axiam.sdk.management.models.RadiusTerminationAction
 import io.axiam.sdk.management.models.ReplaceNetworkReplyProfileRequest
 import io.axiam.sdk.management.models.ReplaceNetworkSegmentRequest
+import io.axiam.sdk.management.models.ResolvedPermissionGrant
 import io.axiam.sdk.management.models.Resource
 import io.axiam.sdk.management.models.Role
 import io.axiam.sdk.management.models.ServiceAccountResponse
@@ -105,7 +106,7 @@ class ManifestApi internal constructor(
         var users: List<UserResponse> = emptyList()
         var serviceAccounts: List<ServiceAccountResponse> = emptyList()
         val scopes = mutableMapOf<UUID, List<io.axiam.sdk.management.models.Scope>>()
-        val roleGrants = mutableMapOf<UUID, List<UUID>>()
+        val roleGrants = mutableMapOf<UUID, List<ResolvedPermissionGrant>>()
         /** Role id to subject id to **every** assignment the listing returned for the pair. */
         val roleGroupBindings = mutableMapOf<UUID, Map<UUID, List<ExistingBinding>>>()
         val roleUserBindings = mutableMapOf<UUID, Map<UUID, List<ExistingBinding>>>()
@@ -142,7 +143,7 @@ class ManifestApi internal constructor(
         NOOP,
         CREATE_RESOURCE, UPDATE_RESOURCE, CREATE_SCOPE,
         CREATE_PERMISSION, UPDATE_PERMISSION,
-        CREATE_ROLE, UPDATE_ROLE, GRANT_PERMISSION,
+        CREATE_ROLE, UPDATE_ROLE, GRANT_PERMISSION, UPDATE_GRANT,
         CREATE_GROUP, UPDATE_GROUP, BIND_GROUP_ROLE,
         CREATE_USER, UPDATE_USER, BIND_USER_ROLE, ADD_GROUP_MEMBER,
         CREATE_SERVICE_ACCOUNT, UPDATE_SERVICE_ACCOUNT, BIND_SERVICE_ACCOUNT_ROLE,
@@ -179,6 +180,9 @@ class ManifestApi internal constructor(
         val tenantScope: List<UUID>? = null,
         val holdsRole: Boolean = false,
     )
+
+    /** The payload of an `UPDATE_GRANT` step: what is stated, and the grant as read. */
+    private data class GrantOp(val spec: ManagementManifest.GrantSpec, val held: ResolvedPermissionGrant)
 
     /** The payload of a segment step: the spec, and the read an `Update` replaces. */
     private data class SegmentOp(
@@ -292,7 +296,7 @@ class ManifestApi internal constructor(
         val wantedRoles = manifest.roles.map { it.name }.toSet()
         for (role in snapshot.roles) {
             if (role.name !in wantedRoles) continue
-            snapshot.roleGrants[role.id] = api.roles().listPermissions(role.id).map { it.permission.id }
+            snapshot.roleGrants[role.id] = api.roles().listPermissions(role.id)
             snapshot.roleUserBindings[role.id] = api.roles().listUsers(role.id).groupBy(
                 { it.user.id },
                 { ExistingBinding(it.resourceId, it.inherit, it.tenantScope) },
@@ -454,12 +458,22 @@ class ManifestApi internal constructor(
             for (grant in role.grants) {
                 val summary = "grant '${grant.permission}' to role '${role.name}'"
                 val permissionId = res.permissions[grant.permission]
-                val already = permissionId != null && permissionId in granted
-                out += step(
-                    if (already) ManagementPlan.Change.NO_CHANGE else ManagementPlan.Change.CREATE,
-                    ManagementPlan.Target.ROLE_GRANT, role.key, summary,
-                    if (already) Kind.NOOP else Kind.GRANT_PERMISSION, grant, role.key,
-                )
+                val held = granted.firstOrNull { it.permission.id == permissionId }
+                val drift = held?.let { grantDrift(grant, it, res) }.orEmpty()
+                out += when {
+                    held == null -> step(
+                        ManagementPlan.Change.CREATE, ManagementPlan.Target.ROLE_GRANT, role.key, summary,
+                        Kind.GRANT_PERMISSION, grant, role.key,
+                    )
+                    drift.isEmpty() -> step(
+                        ManagementPlan.Change.NO_CHANGE, ManagementPlan.Target.ROLE_GRANT, role.key, summary,
+                        Kind.NOOP, grant, role.key,
+                    )
+                    else -> step(
+                        ManagementPlan.Change.UPDATE, ManagementPlan.Target.ROLE_GRANT, role.key,
+                        "$summary: ${drift.joinToString("; ")}", Kind.UPDATE_GRANT, GrantOp(grant, held), role.key,
+                    )
+                }
             }
         }
 
@@ -542,6 +556,83 @@ class ManifestApi internal constructor(
         deriveNetwork(out, manifest, snap, res)
 
         return out
+    }
+
+    /**
+     * §27.6.1 item 5: how [held] differs from what [grant] states. An omitted effect is silent, and
+     * so is an empty scope list, which [ManagementManifest.GrantSpec] cannot tell from an omitted one.
+     */
+    private fun grantDrift(
+        grant: ManagementManifest.GrantSpec,
+        held: ResolvedPermissionGrant,
+        res: Resolved,
+    ): List<String> = buildList {
+        grant.effect?.let { stated ->
+            if (effectOf(stated) != held.effect) {
+                add("effect ${held.effect.wire} -> $stated")
+            }
+        }
+        // A scope that is still to be created resolves to no id, and so differs.
+        if (grant.scopes.isNotEmpty() && grant.scopes.map { res.scopes[it] }.toSet() != held.scopeIds.toSet()) {
+            add("scopes ${held.scopeIds} -> ${grant.scopes}")
+        }
+    }
+
+    private fun effectOf(stated: String): PermissionEffect =
+        if (stated == "deny") PermissionEffect.DENY else PermissionEffect.ALLOW
+
+    /**
+     * Revoke, then grant (§27.6.1 item 5). Both requests are sent where the caller's cancellation
+     * does not reach: a role left between them may have lost a `deny`.
+     */
+    private suspend fun regrant(s: Step, res: Resolved): ApplyReport.StepOutcome {
+        val op = s.spec as GrantOp
+        val roleId = res.roles.getValue(s.related!!)
+        val permissionId = res.permissions.getValue(op.spec.permission)
+        // An effect this SDK does not know cannot be carried over, and is found out before the revoke.
+        if (op.spec.effect == null && op.held.effect == PermissionEffect.UNKNOWN) {
+            return ApplyReport.StepOutcome(
+                ApplyReport.Status.FAILED,
+                "the held grant has an effect this SDK does not know; state the effect -- the held grant remains",
+            )
+        }
+        currentCoroutineContext().ensureActive()
+        val refusal = uncancelled { api.roles().revokePermission(roleId, permissionId) }
+        if (refusal != null && (refusal as? NotFoundError)?.error != "not_found") {
+            currentCoroutineContext().ensureActive()
+            val unknown = outcomeUnknown(refusal)
+            return ApplyReport.StepOutcome(
+                ApplyReport.Status.FAILED,
+                "${refusal.message} -- " +
+                    if (unknown) "the held grant may or may not remain" else "the held grant remains",
+                reasonCode = (refusal as? ConflictError)?.reasonCode,
+            )
+        }
+        val scopeIds = if (op.spec.scopes.isEmpty()) op.held.scopeIds else op.spec.scopes.mapNotNull { res.scopes[it] }
+        val error = uncancelled {
+            api.roles().grantPermission(
+                roleId,
+                GrantPermissionRequest(
+                    effect = op.spec.effect?.let(::effectOf) ?: op.held.effect,
+                    permissionId = permissionId,
+                    scopeIds = scopeIds.ifEmpty { null },
+                ),
+            )
+        }
+        if (error != null) {
+            LOG.log(
+                Level.SEVERE,
+                "axiam_sdk.manifest: a changed grant was revoked and not granted again: " +
+                    "role $roleId, permission $permissionId",
+            )
+        }
+        currentCoroutineContext().ensureActive()
+        if (error == null) return ApplyReport.StepOutcome(ApplyReport.Status.UPDATED)
+        return ApplyReport.StepOutcome(
+            ApplyReport.Status.FAILED,
+            "${error.message} -- the role holds neither the old nor the new grant of this permission",
+            reasonCode = (error as? ConflictError)?.reasonCode,
+        ).also { it.roleHoldsNeither = true }
     }
 
     /**
@@ -902,6 +993,7 @@ class ManifestApi internal constructor(
             try {
                 val outcome = run(s, res)
                 applied += ApplyReport.AppliedStep(s.action, outcome)
+                if (outcome.status == ApplyReport.Status.FAILED) stopped = true
             } catch (e: RuntimeException) {
                 // A cancelled apply ends as cancelled, not as a report with a failed step.
                 currentCoroutineContext().ensureActive()
@@ -1195,15 +1287,14 @@ class ManifestApi internal constructor(
                 api.roles().grantPermission(
                     res.roles.getValue(s.related!!),
                     GrantPermissionRequest(
-                        effect = grant.effect?.let {
-                            if (it == "deny") PermissionEffect.DENY else PermissionEffect.ALLOW
-                        },
+                        effect = grant.effect?.let(::effectOf),
                         permissionId = res.permissions.getValue(grant.permission),
                         scopeIds = scopeIds.ifEmpty { null },
                     ),
                 )
                 return ApplyReport.StepOutcome(ApplyReport.Status.CREATED)
             }
+            Kind.UPDATE_GRANT -> return regrant(s, res)
             Kind.CREATE_GROUP -> {
                 val spec = s.spec as ManagementManifest.GroupSpec
                 val created = api.groups().create(

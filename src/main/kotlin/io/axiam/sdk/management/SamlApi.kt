@@ -47,7 +47,7 @@ class SamlApi internal constructor(
     suspend fun getIdp(): SamlIdpInfo {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.get_idp")
         val path = "/api/v1/tenants/${tenantId}/saml/idp"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.get_idp",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/idp",
@@ -69,7 +69,7 @@ class SamlApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.list_service_providers")
         val path = "/api/v1/tenants/${tenantId}/saml/service-providers"
         val query = ManagementSupport.pageQuery(emptyMap(), page)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.list_service_providers",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/service-providers",
@@ -108,7 +108,7 @@ class SamlApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.create_service_provider")
         val path = "/api/v1/tenants/${tenantId}/saml/service-providers"
         val payload = ManagementSupport.encodeBody("saml.create_service_provider", SamlServiceProviderInput.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.create_service_provider",
             method = "POST",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/service-providers",
@@ -126,7 +126,7 @@ class SamlApi internal constructor(
     suspend fun getServiceProvider(spId: UUID): SamlServiceProvider {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.get_service_provider")
         val path = "/api/v1/tenants/${tenantId}/saml/service-providers/${spId}"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.get_service_provider",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/service-providers/{sp_id}",
@@ -159,7 +159,7 @@ class SamlApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.update_service_provider")
         val path = "/api/v1/tenants/${tenantId}/saml/service-providers/${spId}"
         val payload = ManagementSupport.encodeBody("saml.update_service_provider", SamlServiceProviderInput.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.update_service_provider",
             method = "PUT",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/service-providers/{sp_id}",
@@ -185,7 +185,7 @@ class SamlApi internal constructor(
     suspend fun deleteServiceProvider(spId: UUID) {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.delete_service_provider")
         val path = "/api/v1/tenants/${tenantId}/saml/service-providers/${spId}"
-        transport.send(
+        transport.under(tenantId).send(
             operation = "saml.delete_service_provider",
             method = "DELETE",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/service-providers/{sp_id}",
@@ -222,7 +222,7 @@ class SamlApi internal constructor(
         val path = "/api/v1/tenants/${tenantId}/saml/parse-sp-metadata"
         ManagementChecks.parseSpMetadataExactlyOne("saml.parse_sp_metadata", body)
         val payload = ManagementSupport.encodeBody("saml.parse_sp_metadata", ParseSamlSpMetadata.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.parse_sp_metadata",
             method = "POST",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/parse-sp-metadata",
@@ -239,7 +239,7 @@ class SamlApi internal constructor(
     suspend fun listIdpCredentials(): List<SamlIdpCredential> {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.list_idp_credentials")
         val path = "/api/v1/tenants/${tenantId}/saml/idp-credentials"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.list_idp_credentials",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/idp-credentials",
@@ -267,7 +267,7 @@ class SamlApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.issue_idp_credential")
         val path = "/api/v1/tenants/${tenantId}/saml/idp-credentials"
         val payload = ManagementSupport.encodeBody("saml.issue_idp_credential", IssueSamlIdpCredential.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.issue_idp_credential",
             method = "POST",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/idp-credentials",
@@ -295,7 +295,7 @@ class SamlApi internal constructor(
     suspend fun promoteIdpCredential(credentialId: UUID): SamlIdpCredentialPromotion {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.promote_idp_credential")
         val path = "/api/v1/tenants/${tenantId}/saml/idp-credentials/${credentialId}/promote"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.promote_idp_credential",
             method = "POST",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/idp-credentials/{credential_id}/promote",
@@ -326,7 +326,7 @@ class SamlApi internal constructor(
     suspend fun retireIdpCredential(credentialId: UUID): SamlIdpCredential {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "saml.retire_idp_credential")
         val path = "/api/v1/tenants/${tenantId}/saml/idp-credentials/${credentialId}/retire"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "saml.retire_idp_credential",
             method = "POST",
             pathTemplate = "/api/v1/tenants/{tenant_id}/saml/idp-credentials/{credential_id}/retire",

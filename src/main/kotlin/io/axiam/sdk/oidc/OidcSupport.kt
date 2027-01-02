@@ -14,6 +14,7 @@ import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.AuthHeaderInterceptor
 import io.axiam.sdk.internal.JwksVerifier
+import io.axiam.sdk.internal.UrlPolicy
 import io.axiam.sdk.internal.SessionState
 import io.axiam.sdk.internal.SingleFlight
 import kotlinx.coroutines.CancellationException
@@ -37,6 +38,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.FormBody
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -102,6 +104,8 @@ internal class OidcSupport(
     private val presentsClientCertificate: Boolean = false,
     /** The client's TLS for the JWKS fetch (§6 `customCa`; the §6.1 identity only to the base URL's origin). */
     private val jwksTls: io.axiam.sdk.internal.JwksTls = io.axiam.sdk.internal.JwksTls(null, null),
+    private val epochSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+    private val expectedIssuer: String? = null,
     /**
      * CONTRACT.md §5.2 rule 1 (contract 1.51) — invoked exactly once after
      * every SSO/federation completion that establishes a NEW session
@@ -153,21 +157,35 @@ internal class OidcSupport(
      * same §9 rule 6 invariants — as the two refresh guards; only the cached
      * DOCUMENT (never the settled in-flight slot) outlives an attempt.
      */
-    suspend fun oidcDiscover(): OidcConfiguration = discoveryFlight.run(
-        fastPath = { cachedDoc?.takeIf { System.currentTimeMillis() < cachedExpiresAtMs } },
-        beforePublish = { doc ->
-            cachedDoc = doc
-            cachedExpiresAtMs = System.currentTimeMillis() + this.discoveryTtlMs
-        },
-        block = { fetchDiscoveryDocument() },
-    )
+    suspend fun oidcDiscover(): OidcConfiguration {
+        ensureOpen()
+        return discoveryFlight.run(
+            fastPath = { cachedDoc?.takeIf { System.currentTimeMillis() < cachedExpiresAtMs } },
+            beforePublish = { doc ->
+                cachedDoc = doc
+                cachedExpiresAtMs = System.currentTimeMillis() + this.discoveryTtlMs
+            },
+            block = { fetchDiscoveryDocument() },
+        )
+    }
+
+    /** The caller's document or the discovered one, on a client that is open (§18.1 rule 4). */
+    private suspend fun configured(given: OidcConfiguration?): OidcConfiguration {
+        ensureOpen()
+        return given ?: oidcDiscover()
+    }
 
     private suspend fun fetchDiscoveryDocument(): OidcConfiguration {
         val request = Request.Builder().url(baseUrl + DISCOVERY_PATH).get().build()
         val response = executeRequest(request)
         response.use {
             if (it.code != 200) throw ErrorMapper.fromHttpStatus(it.code, "oidc discovery request failed", it)
-            return parseDiscoveryDocument(parseJsonObject(it)).also(::registerAdvertisedEndpoints)
+            val document = parseDiscoveryDocument(parseJsonObject(it))
+            // §12.3 rule 6 (contract 1.77): refused before any of its endpoints is used.
+            if (expectedIssuer != null && document.issuer != expectedIssuer) {
+                throw AuthError("the discovery document's issuer is not the configured expected issuer")
+            }
+            return document.also(::registerAdvertisedEndpoints)
         }
     }
 
@@ -398,6 +416,7 @@ internal class OidcSupport(
         // replaces any caller-supplied `axiam_idp_hint` extra, so it is emitted once.
         params.idpHint?.let { query[IDP_HINT_PARAM] = it }
 
+        securedEndpoint("authorization_endpoint", params.configuration.authorization_endpoint)
         val url = appendQuery(params.configuration.authorization_endpoint, query)
         return AuthorizationRequest(url = url, state = state, nonce = nonce, codeVerifier = codeVerifier)
     }
@@ -423,7 +442,7 @@ internal class OidcSupport(
         // already put on the begin URL is pushed rather than silently dropped.
         val idpHint = params.idpHint
             ?: params.request.url.toHttpUrlOrNull()?.queryParameter(IDP_HINT_PARAM)?.takeIf { it.isNotEmpty() }
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val clientId = requireClientId()
         val endpoint = preferredEndpoint(
             configuration,
@@ -470,7 +489,7 @@ internal class OidcSupport(
         // predicate written == 200 treats every successful push as a failure
         // while passing every other assertion. postOAuth2Form tests
         // isSuccessful, which admits both.
-        val url = endpointUrl(endpoint, params.tenantId)
+        val url = endpointUrl("pushed_authorization_request_endpoint", endpoint, params.tenantId)
         val wire = postOAuth2Form(url, form, "pushed authorization request failed")
         val requestUri = wire["request_uri"]?.jsonPrimitive?.contentOrNull
             ?: throw NetworkError("pushed authorization response carried no request_uri")
@@ -499,6 +518,7 @@ internal class OidcSupport(
         // redirect naming a different tenant looks up the handle in a store
         // that does not hold it. So the resolved value is carried through
         // here, not the published one, exactly as `endpointUrl` resolves it.
+        securedEndpoint("authorization_endpoint", configuration.authorization_endpoint)
         val authorizationEndpoint = configuration.authorization_endpoint.toHttpUrlOrNull()
             ?: throw NetworkError(
                 "discovery document authorization_endpoint is not a valid URL: " +
@@ -532,7 +552,7 @@ internal class OidcSupport(
      * rule 6 always applies.
      */
     suspend fun oidcExchange(params: OidcExchangeParams): OidcTokenSet {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val clientId = requireClientId()
         val form = buildForm(
             "grant_type" to "authorization_code",
@@ -618,7 +638,7 @@ internal class OidcSupport(
             .joinToString("") { "%02x".format(it) }
 
     private suspend fun doOidcRefresh(params: OidcRefreshParams, tenantId: String): OidcTokenSet {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val clientId = requireClientId()
         val form = buildForm(
             "grant_type" to "refresh_token",
@@ -655,7 +675,8 @@ internal class OidcSupport(
      *   was configured — this grant cannot be performed by a public client.
      */
     suspend fun loginClientCredentials(params: LoginClientCredentialsParams): OidcTokenSet {
-        val configuration = params.configuration ?: oidcDiscover()
+        ensureOpen()
+        val configuration = configured(params.configuration)
         val clientId = requireClientId()
         val secret = requireClientSecret("loginClientCredentials")
         val form = buildForm(
@@ -699,6 +720,7 @@ internal class OidcSupport(
      *    [loginClientCredentials] and [deviceLogin] in this SDK).
      */
     suspend fun loginWithProviderIdToken(params: ProviderIdTokenLoginParams): OidcTokenSet {
+        ensureOpen()
         // §37.2 rule 4, in this order, all before any wire call: client id, the three
         // inputs, the tenant. Messages name the argument and never quote it.
         val clientId = requireClientId()
@@ -715,7 +737,7 @@ internal class OidcSupport(
         }
         val tenantId = resolveTenantId(params.tenantId)
 
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val form = buildForm(
             "grant_type" to PROVIDER_ID_TOKEN_GRANT_TYPE,
             "client_id" to clientId,
@@ -727,6 +749,7 @@ internal class OidcSupport(
             "client_secret" to oidcClientSecret?.expose(),
         )
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             tenantId,
         )
@@ -786,7 +809,7 @@ internal class OidcSupport(
      * refreshing a session cannot fix a bad `client_secret` (§12.3 rule 3).
      */
     suspend fun introspect(params: IntrospectParams): IntrospectionResult {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val clientId = requireClientId()
         val secret = requireClientSecret("introspect")
         val form = buildForm(
@@ -796,6 +819,7 @@ internal class OidcSupport(
             "token_type_hint" to params.tokenTypeHint,
         )
         val url = endpointUrl(
+            "introspection_endpoint",
             preferredEndpoint(configuration, { it.introspection_endpoint }, configuration.introspection_endpoint)!!,
             params.tenantId,
         )
@@ -808,6 +832,20 @@ internal class OidcSupport(
             tokenType = json.strOrNull("token_type"),
             exp = json.longOrNull("exp"),
             iat = json.longOrNull("iat"),
+            cnf = json["cnf"]?.takeUnless { it is JsonNull }?.let {
+                val members = it as? JsonObject ?: JsonObject(emptyMap())
+                TokenConfirmation(members.strOrNull("x5t#S256"), members.strOrNull("jkt"))
+            },
+            aud = json.strOrNull("aud"),
+            permissions = (json["permissions"] as? JsonArray)?.map { element ->
+                val entry = element.jsonObject
+                RptPermission(
+                    resourceId = entry.str("resource_id"),
+                    resourceScopes = (entry["resource_scopes"] as? JsonArray).orEmpty()
+                        .map { it.jsonPrimitive.content },
+                    exp = entry.long("exp"),
+                )
+            },
         )
     }
 
@@ -826,7 +864,7 @@ internal class OidcSupport(
      * a secret.
      */
     suspend fun revoke(params: RevokeParams) {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val clientId = requireClientId()
         val form = buildForm(
             "token" to params.token.expose(),
@@ -836,6 +874,7 @@ internal class OidcSupport(
             "token_type_hint" to params.tokenTypeHint,
         )
         val url = endpointUrl(
+            "revocation_endpoint",
             preferredEndpoint(configuration, { it.revocation_endpoint }, configuration.revocation_endpoint)!!,
             params.tenantId,
         )
@@ -903,6 +942,7 @@ internal class OidcSupport(
      *   always resolves.)
      */
     suspend fun ssoStart(params: SsoStartParams): SsoStartResult {
+        ensureOpen()
         val body = ssoStartBody(
             "ssoStart", params.federationConfigId, params.redirectUri,
             params.tenantId, params.tenantSlug, params.orgId, params.orgSlug,
@@ -938,9 +978,12 @@ internal class OidcSupport(
      * federation path.
      */
     suspend fun ssoComplete(params: SsoCompleteParams): SsoCompleteResult {
+        ensureOpen()
         val body = buildJsonObject {
             put("state", params.state)
             put("code", params.code)
+            params.callbackConfigId?.let { put("callback_config_id", it.toString()) }
+            params.iss?.let { put("iss", it) }
         }
         // The response replaces the session only once it has been read in full (§9 rule 8).
         val signIn = session.beginSignIn()
@@ -983,6 +1026,7 @@ internal class OidcSupport(
      * throw client-side when no workspace resolves.
      */
     suspend fun ssoProviders(params: SsoProvidersParams): FederationProviderList {
+        ensureOpen()
         val tenantIsUuid = UUID_RE.matches(configuredTenantId)
         val tenantId = params.tenantId ?: configuredTenantId.takeIf { tenantIsUuid }
         val tenantSlug = params.tenantSlug ?: configuredTenantId.takeUnless { tenantIsUuid }
@@ -1038,6 +1082,7 @@ internal class OidcSupport(
      * as distinct from the [AuthError] a `401` gets. It is not retried.
      */
     suspend fun ssoStartOauth2(params: SsoStartOauth2Params): SsoStartResult {
+        ensureOpen()
         val body = ssoStartBody(
             "ssoStartOauth2", params.federationConfigId, params.redirectUri,
             params.tenantId, params.tenantSlug, params.orgId, params.orgSlug,
@@ -1076,6 +1121,8 @@ internal class OidcSupport(
         val body = buildJsonObject {
             put("state", params.state)
             put("code", params.code)
+            params.callbackConfigId?.let { put("callback_config_id", it.toString()) }
+            params.iss?.let { put("iss", it) }
         }
         return completeFederationSession(SSO_OAUTH2_CALLBACK_PATH, body, "ssoCompleteOauth2")
     }
@@ -1113,6 +1160,7 @@ internal class OidcSupport(
         body: JsonObject,
         operation: String,
     ): SsoCompleteResult {
+        ensureOpen()
         // The response replaces the session only once it has been read in full (§9 rule 8).
         val signIn = session.beginSignIn()
         val response = postJsonAbsolute(baseUrl + path, body, signIn)
@@ -1167,7 +1215,7 @@ internal class OidcSupport(
      *   unauthorized_client`.
      */
     suspend fun deviceAuthorize(params: DeviceAuthorizeParams): DeviceAuthorization {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val endpoint = preferredEndpoint(
             configuration,
             { it.device_authorization_endpoint },
@@ -1186,7 +1234,7 @@ internal class OidcSupport(
             // `Authorization: Basic` (§12.1 rule 3 stands). Null for a public client.
             "client_secret" to oidcClientSecret?.expose(),
         )
-        val url = endpointUrl(endpoint, params.tenantId)
+        val url = endpointUrl("device_authorization_endpoint", endpoint, params.tenantId)
         val json = postOAuth2Form(url, form, "device authorization request failed", withoutSession = true)
 
         val interval = json.intOrNull("interval")
@@ -1255,7 +1303,7 @@ internal class OidcSupport(
         clock: CibaClock?,
         askedUnder: Long,
     ): OidcTokenSet {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val clientId = requireClientId()
         val form = buildForm(
             "grant_type" to DEVICE_CODE_GRANT_TYPE,
@@ -1325,8 +1373,10 @@ internal class OidcSupport(
      * cancels the login promptly rather than after the current interval.
      */
     suspend fun deviceLogin(params: DeviceLoginParams): OidcTokenSet {
+        ensureOpen()
         val askedUnder = session.sessionGeneration()
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
+        requirePollSession(askedUnder)
         val authorization = deviceAuthorize(
             DeviceAuthorizeParams(
                 scope = params.scope,
@@ -1444,7 +1494,7 @@ internal class OidcSupport(
                     "without one AXIAM has nothing to ping with (CONTRACT.md §33.2)",
             )
         }
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val endpoint = preferredEndpoint(
             configuration,
             { it.backchannel_authentication_endpoint },
@@ -1454,7 +1504,7 @@ internal class OidcSupport(
                 "backchannel_authentication_endpoint: this server does not support CIBA " +
                 "(CONTRACT.md §33.1)",
         )
-        val url = endpointUrl(endpoint, params.tenantId)
+        val url = endpointUrl("backchannel_authentication_endpoint", endpoint, params.tenantId)
 
         val form = FormBody.Builder().add("client_id", clientId)
         secret?.let { form.add("client_secret", it) }
@@ -1527,8 +1577,9 @@ internal class OidcSupport(
         askedUnder: Long = session.sessionGeneration(),
     ): OidcTokenSet {
         val (clientId, secret) = cibaClientAuth("cibaPoll")
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             params.tenantId,
         )
@@ -1595,7 +1646,7 @@ internal class OidcSupport(
     suspend fun cibaAwait(initiated: CibaInitiateResponse, params: CibaAwaitParams): OidcTokenSet {
         val askedUnder = session.sessionGeneration()
         val clock = params.clock
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val deadline = initiated.receivedAt.plusSeconds(initiated.expiresIn)
         var interval = if (initiated.interval > 0) initiated.interval else DEFAULT_CIBA_INTERVAL_SECONDS
         while (true) {
@@ -1676,7 +1727,7 @@ internal class OidcSupport(
      * collapses them because distinguishing them is a tenant-enumeration signal.
      */
     suspend fun tokenExchange(params: TokenExchangeParams): ExchangedToken {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val form = buildForm(
             "grant_type" to TOKEN_EXCHANGE_GRANT_TYPE,
             "subject_token" to params.subjectToken.expose(),
@@ -1699,6 +1750,7 @@ internal class OidcSupport(
             "client_secret" to requireClientSecret("tokenExchange"),
         )
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             params.tenantId,
         )
@@ -1735,7 +1787,7 @@ internal class OidcSupport(
     /** `GET /uma2/rreg/resource_set/{id}` — read a resource set (§20.1). */
     suspend fun umaReadResource(pat: Sensitive<String>, resourceId: String): ResourceSet =
         resourceSetFromJson(
-            umaProtectionJson("GET", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, null, "uma resource read failed")!!,
+            umaProtectionJson("GET", resourceSetPath(resourceId), pat, null, "uma resource read failed")!!,
         )
 
     /**
@@ -1753,14 +1805,14 @@ internal class OidcSupport(
     ): ResourceSet =
         resourceSetFromJson(
             umaProtectionJson(
-                "PUT", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, umaResourcePayload(resource),
+                "PUT", resourceSetPath(resourceId), pat, umaResourcePayload(resource),
                 "uma resource update failed",
             )!!,
         )
 
     /** `DELETE /uma2/rreg/resource_set/{id}` — deregister (§20.1). */
     suspend fun umaDeleteResource(pat: Sensitive<String>, resourceId: String) {
-        umaProtectionJson("DELETE", "$RREG_PATH/${ManagementSupport.pathSegment("uma", "resource_id", resourceId)}", pat, null, "uma resource delete failed")
+        umaProtectionJson("DELETE", resourceSetPath(resourceId), pat, null, "uma resource delete failed")
     }
 
     /**
@@ -1828,7 +1880,7 @@ internal class OidcSupport(
      * probe for live ticket handles.
      */
     suspend fun umaExchangeTicket(params: UmaExchangeTicketParams): RequestingPartyToken {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val form = buildForm(
             "grant_type" to UMA_TICKET_GRANT_TYPE,
             "ticket" to params.ticket.expose(),
@@ -1838,6 +1890,7 @@ internal class OidcSupport(
             "client_secret" to requireClientSecret("umaExchangeTicket"),
         )
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             params.tenantId,
         )
@@ -1915,6 +1968,14 @@ internal class OidcSupport(
             ?: emptyList(),
     )
 
+    /** §27.4 rule 2: a resource set id is a UUID, refused before any request when it is not. */
+    private fun resourceSetPath(resourceId: String): String {
+        if (!UUID_FORM.matches(resourceId)) {
+            throw ValidationError("uma: resource_id must be a UUID in its 36-character form (CONTRACT.md §27.4 rule 2)")
+        }
+        return "$RREG_PATH/$resourceId"
+    }
+
     /**
      * A PAT-authenticated Protection API request returning a JSON object.
      *
@@ -1973,12 +2034,15 @@ internal class OidcSupport(
         pat: Sensitive<String>,
         body: JsonElement?,
     ): Response {
+        ensureOpen()
         val payload = body?.let {
             Json.encodeToString(JsonElement.serializer(), it).toRequestBody(JSON_MEDIA)
         }
         val request = Request.Builder()
             .url(baseUrl + path)
+            // §20 (contract 1.77): the PAT is the only credential here, never the client's session.
             .header("Authorization", "Bearer ${pat.expose()}")
+            .header(AuthHeaderInterceptor.NO_SESSION_CREDENTIALS_HEADER, "1")
             .method(
                 method,
                 if (method == "GET") payload else OneShotBody(payload ?: ByteArray(0).toRequestBody(null)),
@@ -2004,15 +2068,14 @@ internal class OidcSupport(
      * would drift and reject a URI an operator had just registered.
      */
     suspend fun logoutUrl(params: LogoutUrlParams): String {
-        val configuration = params.configuration ?: oidcDiscover()
+        val configuration = configured(params.configuration)
         val endpoint = configuration.end_session_endpoint
             ?: throw AuthError(
                 "the authorization server's discovery document advertises no " +
                     "end_session_endpoint: this server does not support RP-initiated logout " +
                     "(CONTRACT.md §12.7.2 rule 1)",
             )
-        val httpUrl = endpoint.toHttpUrlOrNull()
-            ?: throw NetworkError("invalid end_session_endpoint from discovery document: $endpoint")
+        val httpUrl = securedEndpoint("end_session_endpoint", endpoint)
 
         val builder = httpUrl.newBuilder().addQueryParameter("id_token_hint", params.idToken.expose())
         params.postLogoutRedirectUri?.let { builder.addQueryParameter("post_logout_redirect_uri", it) }
@@ -2027,7 +2090,7 @@ internal class OidcSupport(
      * Every check exists because skipping it has a name:
      *
      * 1. **Signature**, through the same §12.4 JWKS verifier the ID-token path
-     *    uses — no second key-fetching path — which already pins EdDSA and
+     *    uses — no second key-fetching path — which already pins EdDSA and ES384 and
      *    requires a `kid`, so rotation cannot be defeated by omitting it.
      * 2. **`iss`/`aud`**: a token minted for another RP is not accepted here.
      * 3. **`events` carries the back-channel-logout key.** This is what
@@ -2047,7 +2110,7 @@ internal class OidcSupport(
         logoutToken: String,
         configuration: OidcConfiguration? = null,
     ): VerifiedLogoutToken {
-        val config = configuration ?: oidcDiscover()
+        val config = configured(configuration)
         val verifier = verifierFor(config.jwks_uri)
 
         val claims = try {
@@ -2097,7 +2160,7 @@ internal class OidcSupport(
             throw AuthError("logout token names neither sid nor sub, so it identifies no session")
         }
 
-        val nowSec = System.currentTimeMillis() / 1000L
+        val nowSec = epochSeconds()
         val skew = clockSkewSec?.toLong() ?: 0L
         val exp = claims.expirationTime?.time?.div(1000L)
         val iat = claims.issueTime?.time?.div(1000L)
@@ -2132,6 +2195,7 @@ internal class OidcSupport(
         trace: PollTrace? = null,
     ): JsonObject {
         val url = endpointUrl(
+            "token_endpoint",
             preferredEndpoint(configuration, { it.token_endpoint }, configuration.token_endpoint)!!,
             tenantIdOverride,
         )
@@ -2335,7 +2399,7 @@ internal class OidcSupport(
         val idClaims = if (!idToken.isNullOrEmpty()) {
             val verifier = verifierFor(configuration.jwks_uri)
             val claims = withContext(Dispatchers.IO) { verifier.verifyForIdToken(idToken) }
-            OidcIdToken.checkClaims(claims, expectations)
+            OidcIdToken.checkClaims(claims, expectations, epochSeconds())
         } else {
             null
         }
@@ -2374,7 +2438,7 @@ internal class OidcSupport(
      * first fixed in the PHP SDK): the discovery document is itself fetched
      * from [baseUrl], but its `jwks_uri` field is otherwise unconstrained
      * server-provided data. Following it blindly would let a compromised or
-     * misconfigured discovery response point EdDSA key resolution at a host
+     * misconfigured discovery response point key resolution at a host
      * of the attacker's choosing — substituting their own signing keys — or
      * coerce this client into fetching an arbitrary URL.
      *
@@ -2396,6 +2460,12 @@ internal class OidcSupport(
         if (!candidateUrl.scheme.equals("https", ignoreCase = true)) return false
         return candidateUrl.host.equals(baseHttpUrl.host, ignoreCase = true) && candidateUrl.port == baseHttpUrl.port
     }
+
+    /** §6 (contract 1.77): the address the document member [member] names, when a request may go there. */
+    private fun securedEndpoint(member: String, endpoint: String): HttpUrl = UrlPolicy.parse(endpoint)
+        ?: throw NetworkError(
+            "the discovery document's $member is not an https URL (http only on a loopback host): $endpoint",
+        )
 
     /**
      * Builds the final endpoint URL: the discovery document's endpoint (read
@@ -2424,10 +2494,9 @@ internal class OidcSupport(
      * rule 4's precedence), and a deterministic mismatch is a better failure
      * than one that depends on parser order.
      */
-    private fun endpointUrl(endpoint: String, tenantIdOverride: String?): String {
+    private fun endpointUrl(member: String, endpoint: String, tenantIdOverride: String?): String {
         val tenantId = resolveTenantId(tenantIdOverride)
-        val httpUrl = endpoint.toHttpUrlOrNull()
-            ?: throw NetworkError("invalid endpoint URL from discovery document: $endpoint")
+        val httpUrl = securedEndpoint(member, endpoint)
         return httpUrl.newBuilder()
             .removeAllQueryParameters("tenant_id")
             .addQueryParameter("tenant_id", tenantId)
@@ -2536,6 +2605,8 @@ internal class OidcSupport(
     }
 
     companion object {
+        private val UUID_FORM = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
         /** Path of the OIDC discovery document, relative to the client base URL. */
         const val DISCOVERY_PATH: String = "/.well-known/openid-configuration"
 

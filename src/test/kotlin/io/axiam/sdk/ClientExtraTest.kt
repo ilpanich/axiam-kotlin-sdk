@@ -139,11 +139,13 @@ class ClientExtraTest {
     }
 
     @Test
-    fun `batchCheck with no results key yields an empty list`() = runBlocking {
+    fun `batchCheck with no results key is a NetworkError`(): Unit = runBlocking {
+        // Contract 1.77 (§11.2 rule 15): a caller never gets a shorter list.
         server.enqueue(TestSupport.json(200, """{}"""))
         TestSupport.clientFor(server).use { client ->
-            val results = client.batchCheck(listOf(AccessCheck("read", "a")))
-            assertTrue(results.isEmpty())
+            assertThrows(io.axiam.sdk.errors.NetworkError::class.java) {
+                runBlocking { client.batchCheck(listOf(AccessCheck("read", "a"))) }
+            }
         }
     }
 

@@ -26,11 +26,11 @@ import kotlinx.serialization.Serializable
  *     reach no decision. `"honour"` opts in, and is **refused on a `fapi2` client** at both this
  *     gate and the authorization endpoint — the two are different answers to the same question
  *     about what a request from this client means.
- * @property backchannelAuthenticationRequestSigningAlg G-7 — CIBA Core §4: `PS256`, `ES256` or
- *     `EdDSA`. When set, every backchannel authentication request must be a signed `request` JWT
- *     under this algorithm, verified against `jwks` or `jwks_uri` (exactly one is required; an
- *     inline `jwks` must hold a key of the algorithm). Required for a `fapi2` client holding the
- *     CIBA grant.
+ * @property backchannelAuthenticationRequestSigningAlg G-7 — CIBA Core §4: `PS256`, `ES256`,
+ *     `EdDSA` or `ES384`. When set, every backchannel authentication request must be a signed
+ *     `request` JWT under this algorithm, verified against `jwks` or `jwks_uri` (exactly one is
+ *     required; an inline `jwks` must hold a key of the algorithm). Required for a `fapi2` client
+ *     holding the CIBA grant.
  * @property backchannelClientNotificationEndpoint G-7 — CIBA Core §4: where a ping-mode client
  *     is notified. Required in ping mode and refused in poll mode; an absolute `https` URL held to
  *     the webhook address policy (no credentials, no fragment, no private, loopback or internal
@@ -71,6 +71,11 @@ import kotlinx.serialization.Serializable
  *     single-use at the token endpoint by `jti` replay detection instead — see
  *     `docs/security-profiles.md`.
  * @property grantTypes Grant types this client is authorized to use.
+ * @property idTokenSignedResponseAlg #1109 — OIDC Dynamic Client Registration §2: the
+ *     algorithm of this client's ID and logout tokens, `EdDSA` or `ES384`. `400` unless a key of
+ *     this deployment signs it (`id_token_signing_alg_values_supported`). Omit for the
+ *     deployment's own choice. When the deployment later stops signing it, the client's grants are
+ *     refused with `unauthorized_client`.
  * @property jwks RFC 7591 §2 — the client's public key set, inline, for `private_key_jwt`.
  *     Exactly one of `jwks` and `jwks_uri` may be set.
  * @property jwksUri RFC 7591 §2 — where the client publishes its public key set. Must be an
@@ -124,6 +129,7 @@ data class CreateOAuth2ClientRequest(
     @SerialName("dpop_bound_access_tokens") val dpopBoundAccessTokens: Boolean? = null,
     @SerialName("dpop_require_nonce") val dpopRequireNonce: Boolean? = null,
     @SerialName("grant_types") val grantTypes: List<String>,
+    @SerialName("id_token_signed_response_alg") val idTokenSignedResponseAlg: String? = null,
     @SerialName("jwks") val jwks: String? = null,
     @SerialName("jwks_uri") val jwksUri: String? = null,
     @SerialName("name") val name: String,

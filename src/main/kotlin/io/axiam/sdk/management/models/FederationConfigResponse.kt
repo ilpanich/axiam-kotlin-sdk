@@ -34,10 +34,18 @@ import kotlinx.serialization.json.JsonElement
  * @property effectiveScopes The per-kind default that an empty `scopes` resolves to. Returned
  *     so the admin UI can show what will actually be requested without duplicating the table.
  * @property enabled the server's enabled field
+ * @property enforceIdpIssuer SAML only: whether a response with another issuer is refused.
+ *     `false` for a provider from before 1.10.0 until it is turned on. A server that omits this
+ *     (older than 1.10.0) means `false`, which is this property's default rather than a decode
+ *     failure on the whole response (CONTRACT §27.19).
+ * @property extraAcsUrls SAML only: the ACS URLs outside AXIAM the signed-in link may use. A
+ *     server that omits this (older than 1.10.0) means `emptyList()`, which is this property's
+ *     default rather than a decode failure on the whole response (CONTRACT §27.19).
  * @property hasBundledMark Whether AXIAM ships this provider's own mark. When true the button
  *     uses it and `button_icon` is refused; when false the button reads "Sign in with <provider>"
  *     and may carry a custom icon.
  * @property id the server's id field
+ * @property idpEntityId SAML only: the IdP's entity ID; `null` until the metadata was fetched.
  * @property idpMetadataSigningCertPem SAML only: the certificate the IdP's metadata must be
  *     signed with (#530); `null` when the metadata is not signature-checked.
  * @property managesAccounts Whether the provider manages its accounts: the people linked to it
@@ -58,6 +66,13 @@ import kotlinx.serialization.json.JsonElement
  * @property providerSlug Operator-chosen identifier for a `generic_*` kind.
  * @property scopes Scopes as stored. Empty means "use the per-kind default"; see
  *     `effective_scopes`.
+ * @property sharedCallbackUrl Whether the provider returns the browser to the callback URL
+ *     that providers from before 1.10.0 share, instead of to its own. A server that omits this
+ *     (older than 1.10.0) means `false`, which is this property's default rather than a decode
+ *     failure on the whole response (CONTRACT §27.19).
+ * @property sharedCallbackUrlAvailable Whether `shared_callback_url` may be turned on. A
+ *     server that omits this (older than 1.10.0) means `false`, which is this property's default
+ *     rather than a decode failure on the whole response (CONTRACT §27.19).
  * @property tenantId the server's tenant_id field
  * @property tokenEndpoint OAuth2-variant token endpoint.
  * @property tokenExchange X4 external token-exchange trust.
@@ -79,8 +94,11 @@ data class FederationConfigResponse(
     @SerialName("created_at") val createdAt: @Serializable(with = InstantSerializer::class) Instant,
     @SerialName("effective_scopes") val effectiveScopes: List<String>,
     @SerialName("enabled") val enabled: Boolean,
+    @SerialName("enforce_idp_issuer") val enforceIdpIssuer: Boolean = false,
+    @SerialName("extra_acs_urls") val extraAcsUrls: List<String> = emptyList(),
     @SerialName("has_bundled_mark") val hasBundledMark: Boolean,
     @SerialName("id") val id: @Serializable(with = UuidSerializer::class) UUID,
+    @SerialName("idp_entity_id") val idpEntityId: String? = null,
     @SerialName("idp_metadata_signing_cert_pem") val idpMetadataSigningCertPem: String? = null,
     @SerialName("manages_accounts") val managesAccounts: Boolean = false,
     @SerialName("metadata_url") val metadataUrl: String? = null,
@@ -92,6 +110,8 @@ data class FederationConfigResponse(
     @SerialName("provider_kind") val providerKind: String,
     @SerialName("provider_slug") val providerSlug: String? = null,
     @SerialName("scopes") val scopes: List<String>,
+    @SerialName("shared_callback_url") val sharedCallbackUrl: Boolean = false,
+    @SerialName("shared_callback_url_available") val sharedCallbackUrlAvailable: Boolean = false,
     @SerialName("tenant_id") val tenantId: @Serializable(with = UuidSerializer::class) UUID,
     @SerialName("token_endpoint") val tokenEndpoint: String? = null,
     @SerialName("token_exchange") val tokenExchange: TokenExchangeTrustResponse,

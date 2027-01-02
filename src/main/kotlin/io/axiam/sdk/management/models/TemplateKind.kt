@@ -51,6 +51,8 @@ enum class TemplateKind(val wire: String) {
 
     PASSWORD_CHANGED("password_changed"),
 
+    SIGN_IN_FACTOR_CHANGED("sign_in_factor_changed"),
+
     /** A value this SDK's copy of the spec does not list; never sent, see the type's doc. */
     UNKNOWN("");
 

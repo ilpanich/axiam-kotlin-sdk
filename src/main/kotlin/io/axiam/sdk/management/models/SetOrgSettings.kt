@@ -14,10 +14,9 @@ import kotlinx.serialization.Serializable
  * forgetting one is a compile error rather than a silent null on the wire. Read first, copy(),
  * write back.
  *
- * @property accessTokenLifetimeSecs Stored and returned by the settings API, but not read by
- *     the server: the deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.
- * @property adminNotificationsEnabled Stored and returned by the settings API, but not read by
- *     the server: the tenant's notification rules decide what is mailed.
+ * @property accessTokenLifetimeSecs Lifetime of new access tokens, at least 60 seconds and
+ *     never above the deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`.
+ * @property adminNotificationsEnabled Whether the tenant's notification rules send mail.
  * @property cimd T21.5 — defaulted, so an API client written before this task lands on
  *     `enabled: false`, which is what every deployment did before client ID metadata documents
  *     existed (I1).
@@ -29,12 +28,11 @@ import kotlinx.serialization.Serializable
  * @property defaultLocale the server's default_locale field
  * @property deletionGracePeriodDays the server's deletion_grace_period_days field
  * @property dynamicRegistration the server's dynamic_registration field
- * @property emailVerificationGracePeriodHours Stored and returned by the settings API, but not
- *     read by the server: the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`
- *     applies.
- * @property emailVerificationRequired Stored and returned by the settings API, but not read by
- *     the server: password sign-in refuses an unverified account after the deployment's
- *     `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says.
+ * @property emailVerificationGracePeriodHours Hours an unverified account may still sign in
+ *     with a password, never above the deployment's
+ *     `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`.
+ * @property emailVerificationRequired Whether password sign-in refuses an unverified account
+ *     once the grace period has passed.
  * @property externalClientAllowedResources the server's external_client_allowed_resources
  *     field
  * @property hibpCheckEnabled the server's hibp_check_enabled field
@@ -43,8 +41,8 @@ import kotlinx.serialization.Serializable
  * @property maxCertValidityDays the server's max_cert_validity_days field
  * @property maxFailedLoginAttempts the server's max_failed_login_attempts field
  * @property maxLockoutDurationSecs the server's max_lockout_duration_secs field
- * @property mfaChallengeLifetimeSecs Stored and returned by the settings API, but not read by
- *     the server: the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.
+ * @property mfaChallengeLifetimeSecs Lifetime of MFA and WebAuthn challenges, at least 60
+ *     seconds and never above the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`.
  * @property mfaEnforced the server's mfa_enforced field
  * @property minLength the server's min_length field
  * @property opaqueKsf the server's opaque_ksf field
@@ -56,8 +54,8 @@ import kotlinx.serialization.Serializable
  *     behaviour. Because it is defaulted, a `PUT` from a client written before 1.2.0 (which omits
  *     it) sets an organization on `refuse` back to `revoke_session` — the stricter direction
  *     (F4-W1-06).
- * @property refreshTokenLifetimeSecs Stored and returned by the settings API, but not read by
- *     the server: the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.
+ * @property refreshTokenLifetimeSecs Lifetime of new refresh tokens and sessions, at least 60
+ *     seconds and never above the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS`.
  * @property requireDigits the server's require_digits field
  * @property requireLowercase the server's require_lowercase field
  * @property requireSymbols the server's require_symbols field

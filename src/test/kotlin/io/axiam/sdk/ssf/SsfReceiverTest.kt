@@ -28,6 +28,11 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -192,6 +197,72 @@ class SsfReceiverTest {
         assertTrue(AuthError::class.java.isAssignableFrom(e.javaClass), "a refusal is an AuthError")
         assertEquals(e.failureReason.code, e.reason)
         return e.failureReason
+    }
+
+    // -- contract 1.77: cancellation ---------------------------------------------
+
+    /** The JWKS answers [delayMillis] late, so that a caller can be cancelled during the fetch. */
+    private fun slowJwks(delayMillis: Long) {
+        val plain = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val response = plain.dispatch(request)
+                return if (request.requestUrl?.encodedPath == "/oauth2/jwks") {
+                    response.setBodyDelay(delayMillis, TimeUnit.MILLISECONDS)
+                } else {
+                    response
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `ten pushes aborted during the key fetch then a genuine one make one fetch`(): Unit = runBlocking {
+        val k = key()
+        jwksKeys = listOf(k)
+        slowJwks(700)
+        val receiver = receiver()
+        val set = signSet(k, claims())
+
+        val aborted = List(10) { launch(Dispatchers.Default) { receiver.verifySet(set) } }
+        while (jwksHits.get() == 0) delay(10)
+        aborted.forEach { it.cancelAndJoin() }
+
+        receiver.verifySet(set)
+        assertEquals(1, jwksHits.get())
+    }
+
+    @Test
+    fun `a cancelled poll hands out the SETs it had already recorded`(): Unit = runBlocking {
+        val known = key()
+        val unknown = key()
+        jwksKeys = listOf(known)
+        val first = claims()
+        val second = claims()
+        pollAnswer = {
+            json(
+                200,
+                """{"sets":{"${jtiOf(first)}":"${signSet(known, first)}",""" +
+                    """"${jtiOf(second)}":"${signSet(unknown, second)}"},"moreAvailable":false}""",
+            )
+        }
+        val receiver = receiver()
+        receiver.verifySet(signSet(known, claims()))
+        slowJwks(2_000)
+        var caught: SsfPollCancelledException? = null
+        val polling = launch(Dispatchers.Default) {
+            try {
+                receiver.poll("stream-1")
+            } catch (e: SsfPollCancelledException) {
+                caught = e
+                throw e
+            }
+        }
+        while (jwksHits.get() < 2) delay(10)
+        polling.cancelAndJoin()
+
+        assertEquals(listOf(jtiOf(first)), caught!!.result.events.map { it.jti })
+        assertEquals(listOf(jtiOf(second)), caught!!.result.unjudged)
     }
 
     // -- test 5 (contract 1.75): the SET's age -----------------------------------

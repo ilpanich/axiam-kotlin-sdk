@@ -87,6 +87,7 @@ EXPLICIT_NULL_FIELDS = {
         "metadata_url", "idp_signing_cert_pem", "idp_metadata_signing_cert_pem",
         "provider_slug", "authorization_endpoint", "token_endpoint",
         "userinfo_endpoint", "apple_team_id", "apple_key_id", "button_icon",
+        "idp_entity_id",  # §27.19 (b)
     )),
 }
 
@@ -590,6 +591,8 @@ def sensitive_map() -> dict[str, set[str]]:
             if op["response"]["schema"] and op["sensitive_response_fields"]:
                 key = op["response"]["schema"].lstrip("[]")
                 out.setdefault(key, set()).update(op["sensitive_response_fields"])
+    # §5.2 rule 4: the proof of a second factor is a secret. The registry names no field of it.
+    out.setdefault("FactorProof", set()).update({"totp_code", "state_token"})
     return out
 
 
@@ -1100,6 +1103,17 @@ OLDER_SERVER_DEFAULTS = {
     ("FederationConfigResponse", "manages_accounts"): ("false", "older than 1.8.0", "§27.17 (p)"),
     ("TokenExchangeTrustResponse", "allowed_client_ids"): ("emptyList()", "older than 1.8.0", "§27.17 (p)"),
     ("TokenExchangeTrustResponse", "single_use"): ("false", "older than 1.8.0", "§27.17 (p)"),
+    **{
+        (schema, wire): (value, "older than 1.10.0", "§27.19")
+        for schema, wire, value in (
+            ("FederationConfigResponse", "enforce_idp_issuer", "false"),
+            ("FederationConfigResponse", "extra_acs_urls", "emptyList()"),
+            ("FederationConfigResponse", "shared_callback_url", "false"),
+            ("FederationConfigResponse", "shared_callback_url_available", "false"),
+            ("FederationCallbackUrlsResponse", "provider_spa_callback_urls", "emptyList()"),
+            ("RequestAuditHealth", "anonymous_dropped", "0L"),
+        )
+    },
 }
 
 # Records whose toString leaves members out: the addresses of a lock report are
@@ -1673,6 +1687,8 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         resolver = "resolveOrg" if param == "org_id" else "resolveTenant"
         lines.append(f'        val {prop(param)} = ManagementSupport.{resolver}('
                      f'transport, scope, "{canonical}")')
+    # An id of the session goes out under that session only (§27.4 rule 3).
+    transport = "transport" + "".join(f".under({prop(param)})" for param in sorted(implicit))
 
     path = op["path"]
     for param in path_param_names(op):
@@ -1707,12 +1723,13 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         body_arg = ", body = payload, untypedWhenEmpty = true"
 
     query_arg = ", query = query" if (other or op["paginated"]) else ""
+    send_from = len(lines)
     if shape == "bytes":
-        lines.append("        return transport.sendBytes(")
+        lines.append(f"        return {transport}.sendBytes(")
     elif canonical in SENT_ONCE:
-        lines.append("        transport.sendOnce(")
+        lines.append(f"        {transport}.sendOnce(")
     else:
-        lines.append(("        transport.send(" if shape == "unit" else "        val node = transport.send("))
+        lines.append((f"        {transport}.send(" if shape == "unit" else f"        val node = {transport}.send("))
     lines.append(f'            operation = "{canonical}",')
     lines.append(f'            method = "{op["method"]}",')
     lines.append(f'            pathTemplate = "{op["path"]}",')
@@ -1734,7 +1751,7 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         if canonical == "service_accounts.rotate_secret":
             # §12.1: the server stops accepting the account's tokens (AXIAM 1.9.0).
             # Dropped on the success status: an answer that cannot be read rotated the secret too.
-            i = max(n for n, text in enumerate(lines) if "val node = transport.send(" in text)
+            i = max(n for n, text in enumerate(lines) if "val node = transport" in text)
             close = next(n for n in range(i, len(lines)) if lines[n].strip() == ")")
             lines.insert(close, "            accepted = { transport.session().dropDeviceTokenOf(saId.toString()) },")
             lines.append(f"        return {decoded}")
@@ -1742,6 +1759,7 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
             lines.append(f'        return ManagementSupport.decode('
                          f'"{canonical}", {ret}.serializer(), node)')
     lines.append("    }")
+    send_block = lines[send_from:]
 
     if canonical in STEP_UP_BODY_OPS:
         # The pre-1.74 signature, kept as its own overload rather than as a
@@ -1759,6 +1777,20 @@ def emit_operation(namespace: str, opname: str, op: dict[str, Any]) -> list[str]
         lines.append(f"    suspend fun {prop(opname)}({sig}): {ret} = {prop(opname)}({call})")
         if canonical in RELEASED_AS_UUID:
             lines.extend(emit_uuid_variant(canonical, prop(opname), lead, ret))
+        # Contract 1.77: the step-up token of an account without a password, and the second factor.
+        path_line = next(text for text in lines if text.startswith("        val path = "))
+        sig = ", ".join(f"{p['name']}: {p['type']}" for p in lead)
+        lines.append("")
+        lines.extend(kdoc(
+            f"[{prop(opname)}] with the proofs the caller's OWN account needs (§5.2 rule 4, contract "
+            "1.77). Send neither when acting on another user.", "    ",
+            [f"@param {p['name'].strip('`')} {p['doc']}" for p in lead]
+            + ["@param proof the current password, or the token of a step-up at a linked provider",
+               "@param factorProof the second factor, when the account has one"]))
+        lines.append(f"    suspend fun {prop(opname)}({sig}, proof: LinkProof?, factorProof: SecondFactorProof?) {{")
+        lines.append(path_line)
+        lines.append("        val payload = ManagementSupport.stepUpBody(proof, factorProof)")
+        lines.extend(send_block)
     if canonical in RELEASED_AS_UUID:
         lines.extend(emit_uuid_variant(canonical, prop(opname), params, ret))
     if op["paginated"]:
@@ -1844,6 +1876,9 @@ def emit_namespace(namespace: str, nsdef: dict[str, Any]) -> str:
     models = model_type_names()
     imports.update(f"{MODELS_PACKAGE}.{name}" for name in
                    {n for n in re.findall(r"\b([A-Z][A-Za-z0-9]*)\b", code) if n in models})
+    for name in ("LinkProof", "SecondFactorProof"):
+        if re.search(rf":\s*{name}\?", code):
+            imports.add(f"io.axiam.sdk.account.{name}")
     body.extend(f"import {fqn}" for fqn in sorted(imports))
     body.append("")
     return "\n".join(body + [rendered]) + "\n"

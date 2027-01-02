@@ -15,7 +15,8 @@ import kotlinx.serialization.Serializable
  * need one, and no way to accidentally send a field you did not name.
  *
  * @property description the server's description field
- * @property isGlobal the server's is_global field
+ * @property isGlobal Whether the role is global: see &#91;`Role::is_global`&#93;. It reaches
+ *     every tenant of the organization when assigned in the organization scope.
  * @property name the server's name field
  */
 @Serializable

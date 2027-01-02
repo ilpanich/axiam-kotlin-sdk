@@ -14,7 +14,7 @@ import kotlinx.serialization.Serializable
  * the properties you mean to change is the whole API — there is no builder because Kotlin does not
  * need one, and no way to accidentally send a field you did not name.
  *
- * @property action the server's action field
+ * @property action At most 256 bytes of UTF-8.
  * @property description the server's description field
  */
 @Serializable

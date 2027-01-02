@@ -5,6 +5,7 @@ package io.axiam.sdk.management
 
 import io.axiam.sdk.internal.ManagementTransport
 import io.axiam.sdk.management.models.AuditLogEntry
+import io.axiam.sdk.management.models.AuditVerification
 
 /**
  * The audit management operations.
@@ -118,4 +119,56 @@ class AuditApi internal constructor(
      */
     suspend fun listSystemAll(actorId: String?, action: String?, outcome: String?, resourceId: String?, from: String?, to: String?, start: PageRequest? = null): List<AuditLogEntry> =
         ManagementSupport.collectPages(start) { listSystem(actorId, action, outcome, resourceId, from, to, it) }
+
+    /**
+     * Compares the tenant's audit log with its signatures: names every signed entry that was
+     * changed or deleted, every entry that was inserted, and every signed batch that was changed
+     * or removed. One call looks at a bounded part; pass `next_cursor` back as `cursor` for the
+     * next. Not seen: a change of who acted, on what and from where, which the signatures leave
+     * out for the right to erasure, and the removal of the newest batches, which `head` shows
+     * against an earlier answer. Requires `audit_logs:list`. The answer holds ids, times and
+     * counts of entries that permission reads in full, so it has none of its own.
+     *
+     * Issues `GET /api/v1/audit-logs/verify`.
+     *
+     * @param from the optional from filter, or null to omit it
+     * @param to the optional to filter, or null to omit it
+     * @param cursor the optional cursor filter, or null to omit it
+     * @return the server response
+     */
+    suspend fun verify(from: String?, to: String?, cursor: String?): AuditVerification {
+        val path = "/api/v1/audit-logs/verify"
+        val query = mapOf("from" to from, "to" to to, "cursor" to cursor)
+        val node = transport.send(
+            operation = "audit.verify",
+            method = "GET",
+            pathTemplate = "/api/v1/audit-logs/verify",
+            path = path, query = query,
+        )
+        return ManagementSupport.decode("audit.verify", AuditVerification.serializer(), node)
+    }
+
+    /**
+     * As `GET /api/v1/audit-logs/verify`, for the system entries of the caller's organization,
+     * with the access rules of `GET /api/v1/audit-logs/system`. The system entries that name no
+     * organization are verified on the server, with `axiam-server verify-audit`.
+     *
+     * Issues `GET /api/v1/audit-logs/system/verify`.
+     *
+     * @param from the optional from filter, or null to omit it
+     * @param to the optional to filter, or null to omit it
+     * @param cursor the optional cursor filter, or null to omit it
+     * @return the server response
+     */
+    suspend fun verifySystem(from: String?, to: String?, cursor: String?): AuditVerification {
+        val path = "/api/v1/audit-logs/system/verify"
+        val query = mapOf("from" to from, "to" to to, "cursor" to cursor)
+        val node = transport.send(
+            operation = "audit.verify_system",
+            method = "GET",
+            pathTemplate = "/api/v1/audit-logs/system/verify",
+            path = path, query = query,
+        )
+        return ManagementSupport.decode("audit.verify_system", AuditVerification.serializer(), node)
+    }
 }

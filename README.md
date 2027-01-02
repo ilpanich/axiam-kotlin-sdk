@@ -31,8 +31,9 @@ Source: [ilpanich/axiam-kotlin-sdk](https://github.com/ilpanich/axiam-kotlin-sdk
 
 ## Contract conformance
 
-This SDK conforms to **contract 1.76** (§34.20): the management surface is 216 operations in
-30 namespaces, and the new operations need AXIAM 1.9.0 or later. Against AXIAM 1.9.0,
+This SDK conforms to **contract 1.77** (§34.21, see
+[below](#contract-177-1100-security-round)): the management surface is 218 operations in 30 namespaces. The
+operations of contract 1.76 need AXIAM 1.9.0 or later. Against AXIAM 1.9.0,
 `serviceAccounts.rotateSecret` also ends the `authenticateDevice()` token of that account, so the
 SDK drops it. It covers CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
 `validateToken`/`introspectToken` declined — gRPC-only, and this SDK ships no gRPC transport; see
@@ -41,6 +42,23 @@ SDK drops it. It covers CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's
 §33, §36, §37 and §38 (rows 1, 2 and 3), with §32.7 and §33.2 signed. Manifest pruning: not offered in any namespace (§27.10). §12 is implemented in full at its
 1.38 shape: all **thirteen** operations, including the four public "Sign in with X" entry points,
 as `suspend` functions on the same `AxiamClient`.
+
+### Contract 1.77 (1.10.0 security round)
+
+| Clause | In this SDK |
+| --- | --- |
+| `https` only (§6) | Every address a request is sent to — base URL, JWKS, revocation feed, SSF keys, and each endpoint a discovery document names — is `https`, or `http` on `localhost`, `127.0.0.0/8` or `[::1]`. There is no opt-out. A redirect from `https` to `http` is not followed. |
+| Custom CA and caller's client (§6) | `customCa` **adds** its certificates to the system roots. Of a client given to `httpClient(...)`, the SDK replaces the TLS socket factory, trust manager, connection specs (TLS 1.3) and cookie jar. The **host name verifier**, interceptors, DNS and proxy stay the caller's: whoever supplies that client answers for host name verification and for what these do. |
+| Session scope | The bearer token, cookies, CSRF token and tenant header go only to the base URL's origin (scheme, host and port). |
+| Algorithms (§10.1, §12.4, §21.7) | Tokens: `EdDSA` or `ES384`, bound to the key type. DPoP proofs: `PS256`, `ES256`, `ES384` or `EdDSA`. `RS256` proofs are refused. |
+| Limits of a check (§11.2 rule 15) | `batchCheck` **splits** a longer list into requests of at most 100, sent in order; if one fails, or answers with another number of results, the call fails. An `action` or `scope` over 256 bytes of UTF-8 is refused before a request. |
+| Guards on types (§11.2 rule 14) | **The SDK has none.** The annotations may be written on a class, but no declaration is read from a type: `call.enforce(...)` applies what it is given. An application that gathers them itself passes the method's annotations **first**, then those of the class, its base classes and interfaces; of `AxiamRequireRole` and of `AxiamRequireAccess` only the first is applied, and every `AxiamRequireScope` is. |
+| Manifest grants (§27.6.1) | A grant whose `effect` or scopes differ is revoked and granted again. Between the two the role holds neither, so a `deny` being changed **widens access** for that moment, and stays gone if the grant then fails (`roleHoldsNeither`). An empty `scopes` list reads as not stated: it cannot clear scopes. |
+| Ids (§27.4 rule 2) | Management operations take `UUID`; the resource-set ids of §20 are checked for the 36-character form before a request. |
+| Second factor (§5.2 rule 4) | `SecondFactorRequired`, `SecondFactorProof`, `webauthnStepUpStart`. An account whose password a directory holds sends that password for every factor, the first included. |
+| Mailed links (§25.4) | The token of a mailed link is in the URL **fragment** (`#token=…`); an application with its own page reads it there, and falls back to the query for an older server. The SDK has no link parser. |
+| Reactor `grantee_kind` (§22.5) | Contract 1.77 adds kinds. A handler refuses a value it does not know. |
+| Sign-in overlap (§9 rule 9) | `logout()` ends the session that is current when it is called, also while a refresh of an earlier one is in flight. Once a logout, a `close()` or a later sign-in has overtaken a sign-in of several requests, it sends nothing more and its caller gets `AuthError`. |
 
 `privacy().downloadExport(token)` and `tenants().exportAudit(tenantId)` return the export as `ByteArray`,
 exactly as received, held in memory (request a very large audit trail directly). It holds personal
@@ -384,7 +402,7 @@ from `axiam` (contract 1.71) at `656b055` (`proto/` unchanged since 1.62; spec d
 `sha256:b405dda9…13639`), and the §27 surface is generated from them. See
 [MCP resource-server helpers](#mcp-resource-server-helpers-ioaxiamsdkmcp-28-opt-in) below for §28.
 
-**§27 is the Management API** — all 216 operations across 30 namespaces, with the §27.6 declarative
+**§27 is the Management API** — all 218 operations across 30 namespaces, with the §27.6 declarative
 layer (and, from contract 1.62, its `network` section). See [Management API](#management-api-27) below.
 
 **§24.6b — the linked-API ceremony helper — is deliberately absent, and this is not a capability
@@ -411,7 +429,7 @@ default tenant.
 - **In scope:** the REST surface — authentication (`login`, `verifyMfa`, `refresh`, `logout`),
   authorization (`checkAccess`, `can`, `batchCheck`), the §2 error taxonomy, §3 CSRF
   forwarding, §4 per-client cookie jar, §5 tenant header, §6 strict TLS + §6.1 mTLS client
-  certificates, §7 `Sensitive`, §9 single-flight refresh, JWKS (EdDSA/Ed25519) session
+  certificates, §7 `Sensitive`, §9 single-flight refresh, JWKS (`EdDSA`/`ES384`) session
   verification, the §10/§11 Ktor route guard + declarative-authorization helpers, the
   §12 OIDC/SSO relying-party helpers (see "OIDC / SSO relying-party helpers" below), and the
   §13 webhook-signature verifier (see "Webhook signature verification" below), the §24 WebAuthn
@@ -829,7 +847,7 @@ A signature check alone is not a guard.
 
 | # | Claim | Rule |
 | --- | --- | --- |
-| 1 | signature | Against the org JWKS (`GET /oauth2/jwks`, cached 300s), with `alg` pinned to **EdDSA before key lookup** — `alg: none` and HS-family confusion never reach a key. The key decides the algorithm: a JWK is usable when it is `OKP`/`Ed25519` and its `alg` member is absent or `"EdDSA"`. |
+| 1 | signature | Against the org JWKS (`GET /oauth2/jwks`, cached 300s), with `alg` limited to **`EdDSA` or `ES384` before key lookup** — `alg: none` and HS-family confusion never reach a key. The key decides the algorithm: a JWK is usable when it is `OKP`/`Ed25519` (`EdDSA`) or `EC`/`P-384` (`ES384`) and its `alg` member is absent or matches. |
 | 2 | `exp` | **Required.** Absent or non-numeric ⇒ reject. An absent `exp` is a permanent credential, not "no expiry constraint". |
 | 3 | `nbf` | Honoured when present; a future `nbf` rejects. Absent `nbf` is fine. |
 | 4 | `tenant_id` | **Required** and matched against the configured tenant. |
@@ -933,17 +951,16 @@ the last access-token lifetime. Attach a poller and `verifySession` rejects a re
 within **one poll interval** instead, for one cacheable fetch per interval:
 
 ```kotlin
-val feed = RevocationFeed(OkHttpClient(), baseUrl)
-
 val guardClient = AxiamClient.builder(baseUrl, tenantId)
-    .revocationFeed(feed)
+    .revocationFeed()            // on the client's own HTTP stack, custom CA included
     .build()
 ```
 
 **It is not a control, and every property follows from that.** It is unset by default, and left
-unset the client is exactly the one it was. It is never fetched on the request path once warm,
-and a feed that is *down* is not retried on every request either, because the interval is measured
-from the last *attempt*. And it **never fails closed**: an unreachable feed, a non-`200`, a body
+unset the client is exactly the one it was. It is fetched in the background, one request at a
+time with a 5 s deadline; only the checks before the first answer wait for it. The held set ages out
+after the document's `ttl`. A feed that is *down* is not retried on every request either, because the
+interval is measured from the last *attempt*; three failures in a row are logged once. And it **never fails closed**: an unreachable feed, a non-`200`, a body
 that does not parse, or an `alg` this build does not know all behave exactly as no feed at all —
 and specifically not as an empty list, which would assert that nothing has been revoked and is a
 guard silently honouring no revocations while appearing to honour them. Every rule above runs
@@ -1409,7 +1426,7 @@ verified.sid?.let { endSession(it) }   // that session ONLY
 ```
 
 The verifier is where the security weight sits — the input arrives unsolicited and instructs you to
-terminate a session. It checks the signature (same JWKS path and same EdDSA/`kid` discipline as
+terminate a session. It checks the signature (same JWKS path and same algorithm and `kid` discipline as
 §12.4), `iss`, `aud`, that `events` carries the back-channel-logout key (**the only thing separating
 a logout token from an ID token**), that `nonce` is *absent* (its presence is how an ID token gets
 replayed as one), that something is named, and freshness.
@@ -1787,6 +1804,9 @@ decision writes a **deny grant**, which the engine evaluates in the hot path at 
   refuses the whole patch. Trimming it silently would leave you believing a field was set when it
   was dropped. (`ReactorEventSpec.patchFieldAllowed` is there so you can check a key *before*
   writing the handler — never to filter one afterwards.)
+- **It will not wait past `timeout_ms`.** The runtime stops waiting for a handler and acknowledges the
+  delivery; a blocking handler is left to finish on its own thread. A body over 1 MiB or nested more than
+  128 levels is refused before it is parsed, and the MAC is checked over the bytes received.
 - **It will not reply late.** When your handler returns after `event.timeoutMs` has elapsed, the
   reply is abandoned — the server stopped listening, and publishing anyway only adds load. Consult
   `event.remaining(now)` and shed load rather than push on.
@@ -2475,7 +2495,7 @@ Worked end to end in [`examples/par-login`](examples/par-login) (`./gradlew runP
 
 ## Management API (§27)
 
-The administrative surface: 216 operations across 30 namespaces — users, groups, roles,
+The administrative surface: 218 operations across 30 namespaces — users, groups, roles,
 permissions, resources, scopes, service accounts, certificates, CA certificates, PGP keys, webhooks,
 OAuth2 clients, federation, notification rules, e-mail config, settings, SCIM tokens, reactors,
 e-mail templates, WebAuthn policy, audit, privacy, organizations, tenants, platform, (contract 1.54 – 1.57)
@@ -2979,6 +2999,9 @@ while (true) {
 - A failed JWKS fetch — the first fill, or the refresh of an expired cache — counts toward the
   once-a-minute limit: a SET inside the minute after it makes no fetch and gets no verdict
   (`NetworkError`). A fetch that succeeds is not counted.
+- Cancelling a caller is not a failed fetch. A cancelled `poll` that had already accepted SETs throws
+  `SsfPollCancelledException` (a `CancellationException`), whose `result` carries them: process and
+  acknowledge them, because the replay store has recorded them.
 
 ## CIBA (§33)
 

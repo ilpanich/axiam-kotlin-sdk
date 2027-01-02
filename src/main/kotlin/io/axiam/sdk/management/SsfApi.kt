@@ -43,7 +43,7 @@ class SsfApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "ssf.list_streams")
         val path = "/api/v1/tenants/${tenantId}/ssf/streams"
         val query = ManagementSupport.pageQuery(emptyMap(), page)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "ssf.list_streams",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/ssf/streams",
@@ -77,7 +77,7 @@ class SsfApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "ssf.create_stream")
         val path = "/api/v1/tenants/${tenantId}/ssf/streams"
         val payload = ManagementSupport.encodeBody("ssf.create_stream", SsfStreamInput.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "ssf.create_stream",
             method = "POST",
             pathTemplate = "/api/v1/tenants/{tenant_id}/ssf/streams",
@@ -95,7 +95,7 @@ class SsfApi internal constructor(
     suspend fun getStream(streamId: UUID): SsfStream {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "ssf.get_stream")
         val path = "/api/v1/tenants/${tenantId}/ssf/streams/${streamId}"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "ssf.get_stream",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/ssf/streams/{stream_id}",
@@ -142,7 +142,7 @@ class SsfApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "ssf.update_stream")
         val path = "/api/v1/tenants/${tenantId}/ssf/streams/${streamId}"
         val payload = ManagementSupport.encodeBody("ssf.update_stream", SsfStreamInput.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "ssf.update_stream",
             method = "PUT",
             pathTemplate = "/api/v1/tenants/{tenant_id}/ssf/streams/{stream_id}",
@@ -162,7 +162,7 @@ class SsfApi internal constructor(
     suspend fun deleteStream(streamId: UUID) {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "ssf.delete_stream")
         val path = "/api/v1/tenants/${tenantId}/ssf/streams/${streamId}"
-        transport.send(
+        transport.under(tenantId).send(
             operation = "ssf.delete_stream",
             method = "DELETE",
             pathTemplate = "/api/v1/tenants/{tenant_id}/ssf/streams/{stream_id}",

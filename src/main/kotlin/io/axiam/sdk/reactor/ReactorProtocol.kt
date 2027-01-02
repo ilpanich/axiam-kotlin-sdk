@@ -3,7 +3,6 @@ package io.axiam.sdk.reactor
 import io.axiam.sdk.errors.FieldError
 import io.axiam.sdk.errors.ValidationError
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -88,6 +87,17 @@ public object ReactorProtocol {
     /** The §8 v2 freshness window applied to `issued_at`, in both directions. */
     public val DEFAULT_FRESHNESS_SKEW: Duration = 300.seconds
 
+    /** §22.3: the largest delivery body that is looked at. */
+    internal const val MAX_BODY_BYTES: Int = 1_048_576
+
+    /** §22.3: the deepest nesting that is looked at, the event object being level 1. */
+    internal const val MAX_DEPTH: Int = 128
+
+    private const val SIGNATURE_HEX_LENGTH = 64
+
+    /** How an event ends before the signature's value (§22.2: the signature is the last member). */
+    private val SIGNATURE_MEMBER: ByteArray = ",\"hmac_signature\":".toByteArray()
+
     private const val HMAC_ALGORITHM = "HmacSHA256"
     private const val SIGNATURE_FIELD = "hmac_signature"
 
@@ -161,34 +171,29 @@ public object ReactorProtocol {
     // ---- canonicalization + MAC -------------------------------------------
 
     /**
-     * The exact bytes an event was signed over: the received body with
-     * `hmac_signature` set to `null` in place.
-     *
-     * Setting the value rather than removing the key is what makes these bytes a
-     * *reactor* body rather than a §8 one. The field keeps its position:
-     * `kotlinx.serialization` parses a JSON object into an insertion-ordered map
-     * and re-encodes it in that order, and numeric literals survive the round
-     * trip as their original text.
+     * The exact bytes an event was signed over: the received body with the value of
+     * `hmac_signature`, and its quotes, replaced by `null`. Nothing else changes, and nothing is
+     * decoded (§22.2, contract 1.77): two JSON libraries do not write the same bytes.
      *
      * @param body the raw delivery body
-     * @return the canonical bytes
-     * @throws IllegalArgumentException when [body] is not a JSON object
+     * @return the signed bytes
+     * @throws IllegalArgumentException when [body] does not end in `hmac_signature` with 64
+     *   lower-case hex digits
      */
-    public fun canonicalEventBytes(body: ByteArray): ByteArray {
-        val parsed = parseObject(body)
-        return encode(JsonObject(parsed + (SIGNATURE_FIELD to JsonNull)))
+    public fun canonicalEventBytes(body: ByteArray): ByteArray = requireNotNull(signedBytes(body)) {
+        "reactor body does not end in hmac_signature"
     }
 
     /**
-     * Verifies an event's MAC under [signingKey].
+     * Verifies an event's MAC under [signingKey], over the received bytes.
      *
-     * This checks the signature and nothing else. [ReactorServer] applies the
-     * full §22.3 order around it — reject `key_version < 2`, verify the MAC,
-     * check freshness, check the nonce — and only then decodes the payload.
+     * This checks the size, the depth and the signature and nothing else. [ReactorServer] applies
+     * the full §22.3 order around it — then one decoding, `key_version`, `tenant_id`, freshness and
+     * the nonce.
      *
-     * No body makes it throw: a malformed body, a missing or null signature, non-hex
-     * signature text and a wrong-length signature all verify as `false`. There
-     * is no accept-when-absent path.
+     * No body makes it throw: a body over 1 MiB or nested more than 128 levels, one that does not
+     * end in `hmac_signature` with 64 lower-case hex digits, and a wrong MAC all verify as `false`.
+     * There is no accept-when-absent path.
      *
      * @param signingKey the tenant's derived AMQP subkey
      * @param body the raw delivery body
@@ -197,7 +202,85 @@ public object ReactorProtocol {
      */
     public fun verifyEvent(signingKey: ByteArray, body: ByteArray): Boolean {
         requireSigningKey(signingKey, "signingKey")
-        return matchesMac(signingKey, body)
+        if (body.size > MAX_BODY_BYTES || !withinDepth(body)) return false
+        val signed = signedBytes(body) ?: return false
+        val digits = body.copyOfRange(body.size - SIGNATURE_HEX_LENGTH - 2, body.size - 2)
+        val presented = bytesToHex(hmac(signingKey, signed)).toByteArray()
+        return MessageDigest.isEqual(presented, digits)
+    }
+
+    /** [body] with its trailing signature value replaced by `null`, or `null` when it has none. */
+    private fun signedBytes(body: ByteArray): ByteArray? {
+        // ,"hmac_signature":"<64 hex>"}
+        val quote = body.size - SIGNATURE_HEX_LENGTH - 3
+        val member = quote - SIGNATURE_MEMBER.size
+        if (member < 0) return null
+        if (!body.copyOfRange(member, quote).contentEquals(SIGNATURE_MEMBER)) return null
+        if (body[quote] != '"'.code.toByte() || body[body.size - 2] != '"'.code.toByte()) return null
+        if (body[body.size - 1] != '}'.code.toByte()) return null
+        for (i in quote + 1 until body.size - 2) {
+            val c = body[i].toInt().toChar()
+            if (c !in '0'..'9' && c !in 'a'..'f') return null
+        }
+        return body.copyOfRange(0, quote) + "null}".toByteArray()
+    }
+
+    /** §22.3: whether [body] nests no deeper than [MAX_DEPTH]. A loop over the bytes, no recursion. */
+    internal fun withinDepth(body: ByteArray): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (byte in body) {
+            val c = byte.toInt().toChar()
+            when {
+                escaped -> escaped = false
+                inString -> if (c == '\\') escaped = true else if (c == '"') inString = false
+                c == '"' -> inString = true
+                c == '{' || c == '[' -> if (++depth > MAX_DEPTH) return false
+                c == '}' || c == ']' -> depth--
+            }
+        }
+        return true
+    }
+
+    /**
+     * The one decoding of a verified body (§22.2): strict UTF-8, one JSON object with nothing after
+     * it and no top-level name twice.
+     *
+     * @return the object, or `null` when the body is not one
+     */
+    internal fun decodeEvent(body: ByteArray): JsonObject? {
+        val text = try {
+            body.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: CharacterCodingException) {
+            return null
+        }
+        val element = try {
+            json.parseToJsonElement(text)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        // The decoder keeps one of two equal names, so they are counted on the text.
+        return (element as? JsonObject)?.takeIf { topLevelNames(text) == it.size }
+    }
+
+    /** How many names the outermost object of the JSON [text] writes, repeats included. */
+    private fun topLevelNames(text: String): Int {
+        var depth = 0
+        var names = 0
+        var inString = false
+        var escaped = false
+        for (c in text) {
+            when {
+                escaped -> escaped = false
+                inString -> if (c == '\\') escaped = true else if (c == '"') inString = false
+                c == '"' -> inString = true
+                c == '{' || c == '[' -> depth++
+                c == '}' || c == ']' -> depth--
+                c == ':' && depth == 1 -> names++
+            }
+        }
+        return names
     }
 
     /** HMAC accepts a key of zero bytes, which anyone can sign with (§8 rule 1). */
@@ -206,22 +289,6 @@ public object ReactorProtocol {
             val message = "$option is empty: a signing key is required (CONTRACT.md §8 rule 1)"
             throw ValidationError(message, listOf(FieldError(option, "is empty")))
         }
-    }
-
-    private fun matchesMac(signingKey: ByteArray, body: ByteArray): Boolean = try {
-        val parsed = parseObject(body)
-        val presented = (parsed[SIGNATURE_FIELD] as? JsonPrimitive)
-            ?.takeIf { it.isString }
-            ?.content
-            ?.let { hexToBytes(it) }
-        if (presented == null) {
-            false
-        } else {
-            val canonical = encode(JsonObject(parsed + (SIGNATURE_FIELD to JsonNull)))
-            MessageDigest.isEqual(hmac(signingKey, canonical), presented)
-        }
-    } catch (_: RuntimeException) {
-        false
     }
 
     /**
@@ -376,16 +443,6 @@ public object ReactorProtocol {
         }
     }
 
-    private fun parseObject(body: ByteArray): JsonObject {
-        val element: JsonElement = try {
-            json.parseToJsonElement(body.decodeToString())
-        } catch (e: Exception) {
-            throw IllegalArgumentException("reactor body is not valid JSON", e)
-        }
-        return element as? JsonObject
-            ?: throw IllegalArgumentException("reactor body is not a JSON object")
-    }
-
     private fun encode(value: JsonObject): ByteArray =
         json.encodeToString(JsonObject.serializer(), value).toByteArray()
 
@@ -407,23 +464,11 @@ public object ReactorProtocol {
     private fun bytesToHex(bytes: ByteArray): String =
         bytes.joinToString("") { "%02x".format(it) }
 
-    private fun hexToBytes(hex: String): ByteArray? {
-        if (hex.length % 2 != 0) return null
-        return try {
-            ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-        } catch (_: NumberFormatException) {
-            null
-        }
-    }
+    private val UUID_FORM = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
-    /** Parses a UUID, returning `null` rather than throwing. */
-    internal fun parseUuid(raw: String?): UUID? = raw?.let {
-        try {
-            UUID.fromString(it)
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-    }
+    /** Parses a UUID in its one spelling, returning `null` rather than throwing. */
+    internal fun parseUuid(raw: String?): UUID? =
+        raw?.takeIf { UUID_FORM.matches(it) }?.let { UUID.fromString(it) }
 
     /** Reads a field as a JSON string, or `null` when absent or not a string. */
     internal fun stringField(obj: JsonObject, field: String): String? =

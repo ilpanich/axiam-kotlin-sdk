@@ -576,6 +576,44 @@ class ReactorServerTest {
         assertFalse(transport.settled.single().requeue, "a body that failed §8 v2 will fail it again")
     }
 
+    @Test
+    fun `more unreadable deliveries than the prefetch do not stop a genuine one`() {
+        val calls = AtomicInteger()
+        serve({ calls.incrementAndGet(); ReactorDecision.allow() }).use {
+            repeat(20) {
+                deliver("[".repeat(500_000).toByteArray())
+                deliver(byteArrayOf(-1, -2, -3))
+            }
+            deliver(eventBody("token_pre_issue"))
+        }
+        assertEquals(1, calls.get())
+        assertEquals(41, transport.settled.size)
+    }
+
+    @Test
+    fun `a handler that blocks past its window is left behind and gets no reply`() {
+        val release = CountDownLatch(1)
+        val body = EventFactory.signEvent(
+            subkey, tenantId, ReactorEvents.TOKEN_PRE_ISSUE, issuedAt = now, timeoutMs = 50,
+        )
+        serve({ release.await(10, TimeUnit.SECONDS); ReactorDecision.allow() }).use {
+            val started = System.nanoTime()
+            deliver(body)
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(5), "the runtime stopped waiting")
+            assertEquals(1, transport.settled.size)
+            assertTrue(transport.published.isEmpty())
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun `an Error thrown by the handler settles the delivery and reaches nobody`() {
+        serve({ throw StackOverflowError() }).use { deliver(eventBody("token_pre_issue")) }
+        assertEquals(1, transport.settled.size)
+        assertFalse(transport.settled.single().acked)
+        assertTrue(transport.published.isEmpty())
+    }
+
     private fun serve(handler: ReactorHandler, clock: Clock = fixed): ReactorServer =
         reactorServe(baseOptions(handler, clock))
 

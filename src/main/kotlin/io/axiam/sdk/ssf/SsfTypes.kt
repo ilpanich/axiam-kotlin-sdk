@@ -56,7 +56,7 @@ enum class SetFailureReason(val code: String) {
     /** Step 2: `typ` absent, or not `secevent+jwt` / `application/secevent+jwt`. */
     INVALID_TYPE("invalid_type"),
 
-    /** Steps 3–5: `alg` not `EdDSA`, no key for the `kid`, or a signature that does not verify. */
+    /** Steps 3–5: `alg` not `EdDSA` or `ES384`, no key for the `kid`, or a signature that does not verify. */
     INVALID_KEY("invalid_key"),
 
     /** Step 6: `iss` is not the configured issuer. */
@@ -284,3 +284,13 @@ data class SsfReceiverConfig(
     val replayWindow: Duration = SsfReceiver.MIN_REPLAY_WINDOW,
     val replayStore: ReplayStore = MemoryReplayStore(),
 )
+
+/**
+ * A [SsfReceiver.poll] was cancelled after it had accepted SETs (CONTRACT.md §32.7). Their `jti`s
+ * are recorded, so [result] is the only place they are handed out: process and acknowledge its
+ * events. [SsfPollResult.unjudged] lists the SETs that were not judged.
+ *
+ * It is a [java.util.concurrent.CancellationException], so the coroutine stays cancelled.
+ */
+class SsfPollCancelledException(val result: SsfPollResult) :
+    java.util.concurrent.CancellationException("ssf.poll was cancelled after it had accepted SETs")

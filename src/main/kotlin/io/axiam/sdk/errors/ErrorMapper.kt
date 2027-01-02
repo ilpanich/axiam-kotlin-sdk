@@ -46,7 +46,7 @@ object ErrorMapper {
     fun fromHttpStatus(status: Int, message: String, response: Response?): AxiamException =
         when (status) {
             401 -> AuthError(message).apply { refusal = refusalOf(response) }
-            403, 409 -> authzErrorFromBody(message, response).withRefusal(response)
+            403, 409 -> authzError(status, message, response)
             else -> NetworkError.withSummary(
                 message,
                 sanitize(response),
@@ -118,6 +118,17 @@ object ErrorMapper {
     private fun refusalOf(response: Response?): Refusal =
         runCatching { response?.peekBody(MAX_AUTHZ_BODY_PEEK_BYTES)?.string() }.getOrNull()
             ?.let(Refusal::parse) ?: Refusal()
+
+    /** §2: [SecondFactorRequired] for exactly one status, `error` and `reason_code`. */
+    private fun authzError(status: Int, message: String, response: Response?): AuthzError {
+        val refusal = refusalOf(response)
+        val parsed = authzErrorFromBody(message, response)
+        val secondFactor = status == 403 && refusal.error == "step_up_required" &&
+            refusal.reasonCode == "second_factor"
+        val error = if (secondFactor) SecondFactorRequired(message, parsed.action, parsed.resourceId) else parsed
+        error.refusal = refusal
+        return error
+    }
 
     private fun authzErrorFromBody(message: String, response: Response?): AuthzError {
         if (response == null || response.body == null) {

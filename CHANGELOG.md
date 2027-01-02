@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- An organization or tenant id taken from the session goes out only under the credentials of that
+  session: when another coroutine signs in or out in between, the call fails with `AuthError` and
+  sends nothing. Management calls and `opaqueEnrollmentForSelf` (§27.4 rule 3, TA-49, R-29).
+- `SECURITY.md` states how to report a vulnerability and which releases are supported.
+- CI: the Gradle wrapper checks the distribution against its published SHA-256, and only
+  the documentation publishing job holds `contents: write`.
+- `manifest().apply` now changes a role grant whose `effect` or scopes differ from the manifest
+  (revoke, then grant). Before, a stated `deny` on a grant the role held as `allow` was reported as
+  `NO_CHANGE` and never applied. If the grant is refused after the revoke, the outcome says that the
+  role holds neither (`roleHoldsNeither`).
+- The reactor runtime checks an event over the received bytes, refuses a body over 1 MiB or nested
+  more than 128 levels before anything is parsed, settles every delivery whatever it holds (a deeply
+  nested body used to throw `StackOverflowError` into the consumer), and stops waiting for a handler
+  after the event's `timeout_ms`. `ReactorProtocol.canonicalEventBytes` now returns the received bytes
+  with the signature value replaced by `null`, and throws on a body that does not end in one; ids in
+  an event are accepted in the `8-4-4-4-12` form only.
+- **Breaking.** `ES384` (P-384) is accepted beside `EdDSA` for access tokens, ID tokens, logout tokens and security
+  event tokens, each algorithm bound to its key type (contract 1.77). DPoP proofs are accepted with
+  `PS256`, `ES256`, `ES384` or `EdDSA`, the header naming the algorithm of the embedded key: an `RS256`
+  proof, which was accepted before, and a `jti` of more than 256 bytes are now refused.
+- The revocation feed no longer fetches on the request path: one fetch at a time runs in the
+  background with a 5 s deadline, only the first is waited for, the held set ages out after the
+  document's `ttl`, and three failures in a row are logged once. `Builder.revocationFeed()` with no
+  feed builds one on the client's own HTTP stack.
+- `SsfReceiver`: cancelling a caller no longer counts as a failed or limited key fetch, SETs that need
+  the same keys share one fetch, and a cancelled `poll` that had accepted SETs throws
+  `SsfPollCancelledException` carrying them, where they were lost before.
+- **Breaking.** Every address a request is sent to is `https`, or `http` on a loopback host
+  (`localhost`, `127.0.0.0/8`, `[::1]`), with no opt-out (contract 1.77 §6): `JwksVerifier`,
+  `RevocationFeed` and the endpoints a discovery document names were not checked before. A redirect
+  from `https` to `http` is not followed. `Builder.httpClient` now documents that the base client's
+  host name verifier stays in effect.
+- The session (bearer token, cookies, CSRF token, tenant header) goes only to the base URL's origin:
+  scheme, host and port. It was bound to the host name alone.
+- With `Builder.expectedIssuer`, a discovery document naming another `issuer` is refused.
+- `IntrospectionResult` carries `cnf`, `aud` and `permissions` (contract 1.77). Without `cnf` a
+  service deciding on introspection could not see that a token was sender-constrained.
+- A `resourceMetadataUrl` outside `/.well-known/oauth-protected-resource` no longer exempts its path
+  from authentication; it is still announced.
+- `InMemoryJtiStore` sweeps expired entries at intervals, not with a full scan on every claim.
+- `SecondFactorRequired` (a subtype of `AuthzError`) for `403` `step_up_required` with
+  `reasonCode` `second_factor`; `SecondFactorProof` and overloads that take it, and the step-up token,
+  on `mfaConfirm`, `webauthnRegisterFinish`, `users().deleteMfaMethod`, `users().resetMfa` and the
+  provider-link operations; `webauthnStepUpStart`; `callbackConfigId` and `iss` on `ssoComplete`,
+  `ssoCompleteOauth2` and the link completions (contract 1.77). A request carrying one of these proofs
+  is not sent again after a `401`.
+- Protection API calls (`uma*` with a PAT) carry the PAT alone; the client's session token replaced it.
+- `batchCheck` splits a longer list into requests of at most 100 and fails when a request fails or
+  answers with another number of results; an `action` or `scope` over 256 bytes is refused.
+- `umaReadResource`, `umaUpdateResource` and `umaDeleteResource` refuse an id that is not a UUID.
+- `logout()` ends the session that is current when it is called. While a refresh of an earlier session
+  was still in flight, it waited for that refresh and logged out with its result: the earlier session
+  ended, and the current one stayed live at the server (contract 1.77, §9 rule 9).
+- After a newer sign-in, an overtaken `loginOpaque` sends neither `login/finish` nor the password of
+  its fallback; before, only a `logout()` or `close()` stopped them. `deviceLogin` overtaken during
+  discovery no longer starts the grant.
+- `ssoComplete`, `ssoCompleteOauth2`, `ssoCompleteHandoff`, `loginClientCredentials`,
+  `loginWithProviderIdToken` and `deviceLogin` on a closed client throw `NetworkError` and send nothing;
+  the three `ssoComplete*` calls signed it in again.
+  So do `oidcDiscover`, `introspect`, `revoke`, `ssoStart`, `ssoStartOauth2`, `ssoProviders`,
+  `deviceAuthorize`, `tokenExchange`, `logoutUrl`, `verifyLogoutToken` and the UMA calls.
+- `logout()` whose session has a running refresh that fails is still sent once with the access token
+  held, an expired one included (contract 1.77, §9 rule 9).
+- Conformance statement: contract 1.77.
+
 ## [1.9.0] - 2026-12-31
 
 ### Added

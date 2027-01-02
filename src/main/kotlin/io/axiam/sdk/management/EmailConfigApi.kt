@@ -52,7 +52,7 @@ class EmailConfigApi internal constructor(
     suspend fun getOrg(): EmailConfig {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "email_config.get_org")
         val path = "/api/v1/organizations/${orgId}/email-config"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "email_config.get_org",
             method = "GET",
             pathTemplate = "/api/v1/organizations/{org_id}/email-config",
@@ -77,7 +77,7 @@ class EmailConfigApi internal constructor(
         val orgId = ManagementSupport.resolveOrg(transport, scope, "email_config.set_org")
         val path = "/api/v1/organizations/${orgId}/email-config"
         val payload = ManagementSupport.encodeBody("email_config.set_org", SetOrgEmailConfig.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "email_config.set_org",
             method = "PUT",
             pathTemplate = "/api/v1/organizations/{org_id}/email-config",
@@ -95,7 +95,7 @@ class EmailConfigApi internal constructor(
     suspend fun deleteOrg() {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "email_config.delete_org")
         val path = "/api/v1/organizations/${orgId}/email-config"
-        transport.send(
+        transport.under(orgId).send(
             operation = "email_config.delete_org",
             method = "DELETE",
             pathTemplate = "/api/v1/organizations/{org_id}/email-config",
@@ -114,7 +114,7 @@ class EmailConfigApi internal constructor(
     suspend fun testOrg(): EmailTestResult {
         val orgId = ManagementSupport.resolveOrg(transport, scope, "email_config.test_org")
         val path = "/api/v1/organizations/${orgId}/email-config/test"
-        val node = transport.send(
+        val node = transport.under(orgId).send(
             operation = "email_config.test_org",
             method = "POST",
             pathTemplate = "/api/v1/organizations/{org_id}/email-config/test",
@@ -131,7 +131,7 @@ class EmailConfigApi internal constructor(
     suspend fun getTenant(): EmailConfigOverride {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "email_config.get_tenant")
         val path = "/api/v1/tenants/${tenantId}/email-config"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "email_config.get_tenant",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/email-config",
@@ -156,7 +156,7 @@ class EmailConfigApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "email_config.set_tenant")
         val path = "/api/v1/tenants/${tenantId}/email-config"
         val payload = ManagementSupport.encodeBody("email_config.set_tenant", EmailConfigOverride.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "email_config.set_tenant",
             method = "PUT",
             pathTemplate = "/api/v1/tenants/{tenant_id}/email-config",
@@ -174,7 +174,7 @@ class EmailConfigApi internal constructor(
     suspend fun deleteTenant() {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "email_config.delete_tenant")
         val path = "/api/v1/tenants/${tenantId}/email-config"
-        transport.send(
+        transport.under(tenantId).send(
             operation = "email_config.delete_tenant",
             method = "DELETE",
             pathTemplate = "/api/v1/tenants/{tenant_id}/email-config",
@@ -193,7 +193,7 @@ class EmailConfigApi internal constructor(
     suspend fun testTenant(): EmailTestResult {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "email_config.test_tenant")
         val path = "/api/v1/tenants/${tenantId}/email-config/test"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "email_config.test_tenant",
             method = "POST",
             pathTemplate = "/api/v1/tenants/{tenant_id}/email-config/test",

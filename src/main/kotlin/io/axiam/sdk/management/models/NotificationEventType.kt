@@ -63,6 +63,8 @@ enum class NotificationEventType(val wire: String) {
 
     SCIM_DELIVERY_FAILED("scim_delivery_failed"),
 
+    AUDIT_SIGNING_FAILED("audit_signing_failed"),
+
     /** A value this SDK's copy of the spec does not list; never sent, see the type's doc. */
     UNKNOWN("");
 

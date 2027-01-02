@@ -14,7 +14,8 @@ import kotlinx.serialization.json.JsonElement
  *
  * @property certType the server's cert_type field
  * @property issuerCaId the server's issuer_ca_id field
- * @property keyAlgorithm the server's key_algorithm field
+ * @property keyAlgorithm `EcdsaP384` when omitted. `Ed25519` can still be chosen, but NIST
+ *     disallows it for new signatures after 2027-12-31.
  * @property metadata the server's metadata field
  * @property subject The certificate's common name, e.g. `device-001`: a bare name or one `CN=`
  *     component, at most 64 characters (RFC 5280 `ub-common-name`), printable — a control
@@ -35,16 +36,17 @@ import kotlinx.serialization.json.JsonElement
  *     rule 5, contract 1.62): the text of a UUID, sent exactly as given so that a value that is
  *     not one reaches the server and its `400` is surfaced. Never `null` on the wire: an assigned
  *     `null` is the same as leaving it unset.
- * @property validityDays Validity duration in days.
+ * @property validityDays Validity duration in days, at most the tenant's cap. Without it the
+ *     tenant's `default_cert_validity_days` applies, held to that cap.
  */
 @Serializable
 data class CreateCertificateRequest(
     @SerialName("cert_type") val certType: CertificateType,
     @SerialName("issuer_ca_id") val issuerCaId: @Serializable(with = UuidSerializer::class) UUID,
-    @SerialName("key_algorithm") val keyAlgorithm: KeyAlgorithm,
+    @SerialName("key_algorithm") val keyAlgorithm: KeyAlgorithm? = null,
     @SerialName("metadata") val metadata: JsonElement? = null,
     @SerialName("subject") val subject: String,
     @SerialName("subject_alt_names") val subjectAltNames: List<SubjectAltName>? = null,
     @SerialName("user_id") val userId: String? = null,
-    @SerialName("validity_days") val validityDays: Int,
+    @SerialName("validity_days") val validityDays: Int? = null,
 )

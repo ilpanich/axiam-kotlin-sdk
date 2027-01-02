@@ -155,6 +155,14 @@ data class ManagementManifest(
      *   "the more specific rule wins".
      * @property scopes the [ScopeSpec.key] values this grant is narrowed to;
      *   empty grants across the whole resource
+     *
+     * `plan` compares what a grant states with what the role holds (§27.6.1 item 5): [effect] by
+     * value and [scopes] as a set. A difference is one `UPDATE`, which `apply` performs as revoke,
+     * then grant. A null [effect] and an **empty** [scopes] state nothing (an empty list cannot be
+     * told from an omitted one here) and the new grant keeps the held value. To widen a narrowed
+     * grant to the whole resource, revoke it with `roles().revokePermission` and apply again.
+     * If the grant fails after the revoke, the role holds neither (see
+     * [ApplyReport.StepOutcome.roleHoldsNeither]); losing a `deny` widens access.
      */
     data class GrantSpec(
         val permission: String,

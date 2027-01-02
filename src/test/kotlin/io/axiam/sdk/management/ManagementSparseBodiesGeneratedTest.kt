@@ -11,6 +11,7 @@ import io.axiam.sdk.management.models.ClientAuthMethod
 import io.axiam.sdk.management.models.ClientProfile
 import io.axiam.sdk.management.models.DirectoryKind
 import io.axiam.sdk.management.models.EmailConfigOverride
+import io.axiam.sdk.management.models.FactorProof
 import io.axiam.sdk.management.models.FailurePolicy
 import io.axiam.sdk.management.models.NativeLoginTrustRequest
 import io.axiam.sdk.management.models.OAuth2Policy
@@ -174,6 +175,33 @@ class ManagementSparseBodiesGeneratedTest {
             "enabled", "from_email", "from_name", "provider", "reply_to",
         )
         assertKeys(EmailConfigOverride(), EmailConfigOverride.serializer())
+    }
+
+    /** §27.4 rule 5 for FactorProof: each property sets exactly its own key. */
+    @Test
+    fun `factorProof sends only what was set`() {
+        assertKeys(
+            FactorProof(response = kotlinx.serialization.json.JsonObject(emptyMap())),
+            FactorProof.serializer(), "response",
+        )
+        assertKeys(
+            FactorProof(stateToken = Sensitive.of("example")),
+            FactorProof.serializer(), "state_token",
+        )
+        assertKeys(
+            FactorProof(totpCode = Sensitive.of("example")),
+            FactorProof.serializer(), "totp_code",
+        )
+        assertKeys(
+            FactorProof(
+                response = kotlinx.serialization.json.JsonObject(emptyMap()),
+                stateToken = Sensitive.of("example"),
+                totpCode = Sensitive.of("example"),
+            ),
+            FactorProof.serializer(),
+            "response", "state_token", "totp_code",
+        )
+        assertKeys(FactorProof(), FactorProof.serializer())
     }
 
     /** §27.4 rule 5 for NativeLoginTrustRequest: each property sets exactly its own key. */
@@ -668,6 +696,18 @@ class ManagementSparseBodiesGeneratedTest {
             UpdateFederationConfigRequest.serializer(), "enabled",
         )
         assertKeys(
+            UpdateFederationConfigRequest(enforceIdpIssuer = true),
+            UpdateFederationConfigRequest.serializer(), "enforce_idp_issuer",
+        )
+        assertKeys(
+            UpdateFederationConfigRequest(extraAcsUrls = emptyList()),
+            UpdateFederationConfigRequest.serializer(), "extra_acs_urls",
+        )
+        assertKeys(
+            UpdateFederationConfigRequest(idpEntityId = JsonNullable.Value("example")),
+            UpdateFederationConfigRequest.serializer(), "idp_entity_id",
+        )
+        assertKeys(
             UpdateFederationConfigRequest(idpMetadataSigningCertPem = JsonNullable.Value("example")),
             UpdateFederationConfigRequest.serializer(), "idp_metadata_signing_cert_pem",
         )
@@ -704,6 +744,10 @@ class ManagementSparseBodiesGeneratedTest {
             UpdateFederationConfigRequest.serializer(), "scopes",
         )
         assertKeys(
+            UpdateFederationConfigRequest(sharedCallbackUrl = true),
+            UpdateFederationConfigRequest.serializer(), "shared_callback_url",
+        )
+        assertKeys(
             UpdateFederationConfigRequest(tokenEndpoint = JsonNullable.Value("example")),
             UpdateFederationConfigRequest.serializer(), "token_endpoint",
         )
@@ -729,6 +773,9 @@ class ManagementSparseBodiesGeneratedTest {
                 clientId = "example",
                 clientSecret = Sensitive.of("example"),
                 enabled = true,
+                enforceIdpIssuer = true,
+                extraAcsUrls = emptyList(),
+                idpEntityId = JsonNullable.Value("example"),
                 idpMetadataSigningCertPem = JsonNullable.Value("example"),
                 idpSigningCertPem = JsonNullable.Value("example"),
                 managesAccounts = true,
@@ -738,6 +785,7 @@ class ManagementSparseBodiesGeneratedTest {
                 providerSlug = JsonNullable.Value("example"),
                 requirePkce = true,
                 scopes = emptyList(),
+                sharedCallbackUrl = true,
                 tokenEndpoint = JsonNullable.Value("example"),
                 tokenExchange = TokenExchangeTrustRequest(),
                 userinfoEndpoint = JsonNullable.Value("example"),
@@ -746,9 +794,10 @@ class ManagementSparseBodiesGeneratedTest {
             "allow_sha1_signatures", "allow_tenant_inheritance", "allowed_algorithms",
             "allowed_issuer_tenants", "apple_key_id", "apple_team_id", "attribute_map",
             "authorization_endpoint", "button_icon", "client_id", "client_secret",
-            "enabled", "idp_metadata_signing_cert_pem", "idp_signing_cert_pem",
-            "manages_accounts", "metadata_url", "native_login", "provider",
-            "provider_slug", "require_pkce", "scopes", "token_endpoint", "token_exchange",
+            "enabled", "enforce_idp_issuer", "extra_acs_urls", "idp_entity_id",
+            "idp_metadata_signing_cert_pem", "idp_signing_cert_pem", "manages_accounts",
+            "metadata_url", "native_login", "provider", "provider_slug", "require_pkce",
+            "scopes", "shared_callback_url", "token_endpoint", "token_exchange",
             "userinfo_endpoint",
         )
         assertKeys(UpdateFederationConfigRequest(), UpdateFederationConfigRequest.serializer())
@@ -756,6 +805,7 @@ class ManagementSparseBodiesGeneratedTest {
         assertExplicitNull(UpdateFederationConfigRequest(appleTeamId = JsonNullable.Null), UpdateFederationConfigRequest.serializer(), "apple_team_id")
         assertExplicitNull(UpdateFederationConfigRequest(authorizationEndpoint = JsonNullable.Null), UpdateFederationConfigRequest.serializer(), "authorization_endpoint")
         assertExplicitNull(UpdateFederationConfigRequest(buttonIcon = JsonNullable.Null), UpdateFederationConfigRequest.serializer(), "button_icon")
+        assertExplicitNull(UpdateFederationConfigRequest(idpEntityId = JsonNullable.Null), UpdateFederationConfigRequest.serializer(), "idp_entity_id")
         assertExplicitNull(UpdateFederationConfigRequest(idpMetadataSigningCertPem = JsonNullable.Null), UpdateFederationConfigRequest.serializer(), "idp_metadata_signing_cert_pem")
         assertExplicitNull(UpdateFederationConfigRequest(idpSigningCertPem = JsonNullable.Null), UpdateFederationConfigRequest.serializer(), "idp_signing_cert_pem")
         assertExplicitNull(UpdateFederationConfigRequest(metadataUrl = JsonNullable.Null), UpdateFederationConfigRequest.serializer(), "metadata_url")
@@ -886,6 +936,10 @@ class ManagementSparseBodiesGeneratedTest {
             UpdateOAuth2ClientRequest.serializer(), "grant_types",
         )
         assertKeys(
+            UpdateOAuth2ClientRequest(idTokenSignedResponseAlg = "example"),
+            UpdateOAuth2ClientRequest.serializer(), "id_token_signed_response_alg",
+        )
+        assertKeys(
             UpdateOAuth2ClientRequest(jwks = "example"),
             UpdateOAuth2ClientRequest.serializer(), "jwks",
         )
@@ -955,6 +1009,7 @@ class ManagementSparseBodiesGeneratedTest {
                 dpopBoundAccessTokens = true,
                 dpopRequireNonce = true,
                 grantTypes = emptyList(),
+                idTokenSignedResponseAlg = "example",
                 jwks = "example",
                 jwksUri = "example",
                 name = "example",
@@ -975,8 +1030,9 @@ class ManagementSparseBodiesGeneratedTest {
             "backchannel_client_notification_endpoint", "backchannel_logout_uri",
             "backchannel_token_delivery_mode", "backchannel_user_code_parameter",
             "browser_sso", "default_idp", "dpop_bound_access_tokens", "dpop_require_nonce",
-            "grant_types", "jwks", "jwks_uri", "name", "post_logout_redirect_uris",
-            "profile", "redirect_uris", "require_par", "scopes", "self_signed_tls_client_auth_thumbprints",
+            "grant_types", "id_token_signed_response_alg", "jwks", "jwks_uri",
+            "name", "post_logout_redirect_uris", "profile", "redirect_uris",
+            "require_par", "scopes", "self_signed_tls_client_auth_thumbprints",
             "tls_client_auth_san_dns", "tls_client_auth_san_uri", "tls_client_auth_subject_dn",
             "tls_client_certificate_bound_access_tokens", "token_endpoint_auth_method",
         )
@@ -1315,7 +1371,7 @@ class ManagementSparseBodiesGeneratedTest {
     fun `every sparse body is covered`() {
         val cases = ManagementSparseBodiesGeneratedTest::class.java
             .declaredMethods.count { it.name.endsWith("sends only what was set") }
-        assertEquals(23, cases,
+        assertEquals(24, cases,
             "one case per sparse body the schema closure declares")
     }
 

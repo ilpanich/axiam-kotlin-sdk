@@ -16,7 +16,9 @@ import kotlinx.serialization.Serializable
  * @property createdAt the server's created_at field
  * @property description the server's description field
  * @property id the server's id field
- * @property isGlobal Global roles grant permissions across all resources.
+ * @property isGlobal A global role applies to every resource, whatever resource its assignment
+ *     names: in the tenant it is assigned in and, assigned in the organization scope, in every
+ *     tenant of the organization that the assignment's `tenant_scope` admits.
  * @property name the server's name field
  * @property tenantId the server's tenant_id field
  * @property updatedAt the server's updated_at field

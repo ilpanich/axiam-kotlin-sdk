@@ -10,7 +10,9 @@ import io.axiam.sdk.oidc.CibaAwaitParams
 import io.axiam.sdk.oidc.CibaClock
 import io.axiam.sdk.oidc.CibaInitiateResponse
 import io.axiam.sdk.oidc.DeviceLoginParams
+import io.axiam.sdk.oidc.LoginClientCredentialsParams
 import io.axiam.sdk.oidc.OidcTestKit
+import io.axiam.sdk.oidc.ProviderIdTokenLoginParams
 import io.axiam.sdk.oidc.SsoCompleteHandoffParams
 import io.axiam.sdk.oidc.SsoCompleteOauth2Params
 import io.axiam.sdk.oidc.SsoCompleteParams
@@ -32,6 +34,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HeldCertificate
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -40,6 +43,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.api.function.Executable
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
@@ -75,6 +79,8 @@ class SessionMatrixTest {
         const val LOGOUT = "/api/v1/auth/logout"
         const val CHECK = "/api/v1/authz/check"
         const val BATCH = "/api/v1/authz/check/batch"
+        const val OPAQUE_START = "/api/v1/auth/opaque/login/start"
+        const val DISCOVERY = "/.well-known/openid-configuration"
         const val USERS = "/api/v1/users"
         const val SIGN_IN_BODY = "{\"session_id\":\"55555555-5555-5555-5555-555555555555\",\"expires_in\":900," +
             "\"access_token\":\"device-token\",\"refresh_token\":\"r\",\"token_type\":\"Bearer\"," +
@@ -1272,6 +1278,34 @@ class SessionMatrixTest {
         }
     }
 
+    /** §9 rule 9: after a running refresh that fails, the logout goes once with the token held. */
+    @Test
+    fun row17_aRunningRefreshThatFailsLeavesTheHeldTokenToTheLogout() {
+        for (status in listOf(401, 500)) {
+            val stale = token("a", exp = 1)
+            server.answerOnce(
+                LOGIN,
+                server.session("a").setHeader("Set-Cookie", "axiam_access=$stale; Path=/")
+                    .addHeader("Set-Cookie", "axiam_refresh=r-a; Path=$REFRESH"),
+            )
+            val client = signedInAsA()
+            server.requests.clear()
+            val gate = server.hold(REFRESH)
+            gate.answer = MockResponse().setResponseCode(status)
+            val refresh = bg { client.refresh() }
+            gate.await()
+            val logout = bg { client.logout() }
+            Thread.sleep(200)
+            gate.release()
+
+            assertNull(failureOf(logout), "$status")
+            failureOf(refresh)
+            assertEquals(listOf(REFRESH, LOGOUT), sessionCalls(), "$status")
+            assertLoggedOutWith(stale, "c-a")
+            client.close()
+        }
+    }
+
     @Test
     fun row17_theRefreshAheadOfALogoutCommitsNothing() {
         val client = signedInWithAnExpiredCookie()
@@ -1390,6 +1424,184 @@ class SessionMatrixTest {
                     client.close()
                 }
             }
+        }
+    }
+
+    // ---- row 24 (contract 1.77) ----
+
+    @Test
+    fun row24_logoutNamesTheSessionThatIsCurrentWhenItIsCalled() = eachOf(Kind.entries, listOf(true, false)) { kind, first ->
+        val which = "$kind, A's refresh answered ${if (first) "first" else "after the logout"}"
+        val client = signedInAsA(kind)
+        server.requests.clear()
+        val gate = server.hold(REFRESH)
+        val refreshOfA = bg { client.refresh() }
+        gate.await()
+        signInAsB(client, kind)
+
+        val logout = bg { client.logout() }
+        if (first) {
+            // until the logout has taken what it logs out with
+            while (session(client).run { cachedAccessToken() ?: deviceToken() } != null) Thread.onSpinWait()
+            gate.release()
+        }
+        logout.get(5, TimeUnit.SECONDS)
+        gate.release()
+
+        assertTrue(failureOf(refreshOfA) is AuthError, which)
+        assertEquals(1, server.count(REFRESH), which)
+        // a device token names no session to end
+        assertEquals(if (kind == Kind.DEVICE) 0 else 1, server.count(LOGOUT), which)
+        if (kind != Kind.DEVICE) {
+            val sent = server.last(LOGOUT)
+            assertEquals("Bearer ${server.b}", sent.getHeader("Authorization"), which)
+            assertEquals("axiam_access=${server.b}", sent.getHeader("Cookie"), which)
+            assertEquals("c-b", sent.getHeader("X-CSRF-Token"), which)
+            assertEquals("{\"session_id\":\"j-b\"}", server.bodies[sent], which)
+        }
+        assertNoCredential(client)
+        client.close()
+    }
+
+    /** Runs [case] for every pair, and reports every one that fails. */
+    private fun <A, B> eachOf(first: Iterable<A>, second: Iterable<B>, case: (A, B) -> Unit) =
+        assertAll(first.flatMap { a -> second.map { b -> Executable { case(a, b) } } })
+
+    // ---- row 25 (contract 1.77) ----
+    // The two halves of a WebAuthn or an SSO sign-in are calls of the application; each finish is a
+    // sign-in of its own that starts when it is called (§9 rule 10).
+
+    /** A `login/start` answer whose exchange goes on to the password when it does not open. */
+    private fun optionalOpaqueStart() = MockResponse().setBody(
+        "{\"opaque_session\":\"o\",\"ke2\":\"6b6532\",\"ksf\":\"argon2id\",\"mode\":\"optional\"," +
+            "\"memory_kib\":19456,\"iterations\":2,\"parallelism\":1}",
+    )
+
+    @Test
+    fun row25_anOvertakenSignInSendsNothingMore() = eachOf(
+        listOf("opaque", "fallback", "device grant"),
+        listOf("logout", "close", "login"),
+    ) { signIn, change ->
+        val which = "$signIn then $change"
+        val library = installFakeOpaque()
+        val client = builder().retryDisabled().oidcClientId("c").build()
+        server.who = "a"
+        run { client.login("a@example.com", pw) }
+        val gate = server.hold(if (signIn == "device grant") DISCOVERY else OPAQUE_START)
+        if (signIn == "device grant") {
+            gate.answer = MockResponse().setBody(OidcTestKit.discoveryJson(http.url("/").toString().trimEnd('/')))
+        } else if (signIn == "fallback") {
+            library.fail("login_finish")
+            gate.answer = optionalOpaqueStart()
+        }
+        val running = bg {
+            if (signIn == "device grant") {
+                client.deviceLogin(DeviceLoginParams(tenantId = TENANT, onUserCode = {}))
+            } else {
+                client.loginOpaque("a@example.com", pw.toCharArray())
+            }
+        }
+        gate.await()
+        when (change) {
+            "logout" -> run { client.logout() }
+            "close" -> client.close()
+            else -> signInAsB(client)
+        }
+        server.requests.clear()
+        gate.release()
+
+        assertTrue(failureOf(running) is AuthError, "$which: ${failureOf(running)}")
+        assertEquals(emptyList<String>(), server.requests.map { it.path }, which)
+        if (change == "login") assertSignedInAs(client, Kind.PASSWORD, "b") else assertNoCredential(client)
+        client.close()
+    }
+
+    /** The password fallback is the sign-in `loginOpaque` started, not a later one. */
+    @Test
+    fun row25_theOpaquePasswordFallbackKeepsItsPlaceInTheOrder() {
+        installFakeOpaque().fail("login_finish")
+        val client = signedInAsA()
+        val start = server.hold(OPAQUE_START).apply { answer = optionalOpaqueStart() }
+        val newerLogin = server.hold(LOGIN).apply { answer = server.session("b") }
+        val fallback = server.hold(LOGIN).apply { answer = server.session("a") }
+        val older = bg { client.loginOpaque("a@example.com", pw.toCharArray()) }
+        start.await()
+        val newer = bg { client.login("b@example.com", pw) }
+        newerLogin.await()
+        start.release()
+        fallback.await()
+        newerLogin.release()
+        newer.get(10, TimeUnit.SECONDS)
+        fallback.release()
+
+        assertTrue(failureOf(older) is AuthError, "${failureOf(older)}")
+        assertSignedInAs(client, Kind.PASSWORD, "b")
+        client.close()
+    }
+
+    @Test
+    fun row25_aClosedClientSendsNoSignIn() {
+        val grants = listOf<Pair<String, suspend (AxiamClient) -> Unit>>(
+            "client credentials" to { it.loginClientCredentials(LoginClientCredentialsParams(tenantId = TENANT)) },
+            "native sign-in" to {
+                it.loginWithProviderIdToken(
+                    ProviderIdTokenLoginParams("google", Sensitive.of("t"), Sensitive.of("n"), tenantId = TENANT),
+                )
+            },
+            "device grant" to { it.deviceLogin(DeviceLoginParams(tenantId = TENANT, onUserCode = {})) },
+            "ciba" to { it.cibaAwait(CibaInitiateResponse(Sensitive.of("a"), 600, 1, Instant.now())) },
+        )
+        val kinds = Kind.entries.map { it.name to it.signIn }
+        eachOf(kinds + grants, listOf(Unit)) { (name, signIn), _ ->
+            val client = builder(Kind.entries.firstOrNull { it.name == name } ?: Kind.PASSWORD)
+                .oidcClientId("c").oidcClientSecret(Redaction.randomHex()).build()
+            client.close()
+            server.requests.clear()
+
+            val error = failureOf(bg { signIn(client) })
+
+            assertEquals(emptyList<String>(), server.requests.map { it.path }, name)
+            assertTrue(error is NetworkError, "$name: $error")
+            assertNoCredential(client)
+        }
+    }
+
+    /** §18.1 rule 4, for the OIDC, SSO and UMA calls that sign nobody in. */
+    @Test
+    fun row25_aClosedClientSendsNoOtherRequest() {
+        val token = Sensitive.of("t")
+        val calls = mapOf<String, suspend (AxiamClient) -> Unit>(
+            "oidcDiscover" to { it.oidcDiscover() },
+            "introspect" to { it.introspect(io.axiam.sdk.oidc.IntrospectParams(token, tenantId = TENANT)) },
+            "revoke" to { it.revoke(io.axiam.sdk.oidc.RevokeParams(token, tenantId = TENANT)) },
+            "ssoStart" to { it.ssoStart(io.axiam.sdk.oidc.SsoStartParams(TENANT, "https://app.example.com/cb")) },
+            "ssoStartOauth2" to {
+                it.ssoStartOauth2(io.axiam.sdk.oidc.SsoStartOauth2Params(TENANT, "https://app.example.com/cb"))
+            },
+            "ssoProviders" to { it.ssoProviders() },
+            "deviceAuthorize" to { it.deviceAuthorize(io.axiam.sdk.oidc.DeviceAuthorizeParams(tenantId = TENANT)) },
+            "tokenExchange" to {
+                it.tokenExchange(
+                    io.axiam.sdk.oidc.TokenExchangeParams(
+                        token, "urn:ietf:params:oauth:token-type:access_token", tenantId = TENANT,
+                    ),
+                )
+            },
+            "umaListResources" to { it.umaListResources(token) },
+            "umaReadResource" to { it.umaReadResource(token, TENANT) },
+            "umaDeleteResource" to { it.umaDeleteResource(token, TENANT) },
+            "umaRequestTicket" to { it.umaRequestTicket(token, emptyList()) },
+            "logoutUrl" to { it.logoutUrl(io.axiam.sdk.oidc.LogoutUrlParams(token)) },
+            "verifyLogoutToken" to { it.verifyLogoutToken("a.b.c") },
+        )
+        val client = builder().oidcClientId("c").oidcClientSecret(Redaction.randomHex()).build()
+        client.close()
+        for ((name, call) in calls) {
+            server.requests.clear()
+            val error = failureOf(bg { call(client) })
+
+            assertEquals(emptyList<String>(), server.requests.map { it.path }, name)
+            assertTrue(error is NetworkError && error.message!!.contains("client is closed"), "$name: $error")
         }
     }
 }

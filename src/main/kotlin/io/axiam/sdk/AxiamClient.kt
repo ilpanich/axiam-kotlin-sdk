@@ -19,6 +19,7 @@ import io.axiam.sdk.errors.AxiamException
 import io.axiam.sdk.errors.AuthzError
 import io.axiam.sdk.errors.ErrorMapper
 import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.errors.ValidationError
 import io.axiam.sdk.internal.AuthHeaderInterceptor
 import io.axiam.sdk.internal.GuardPolicy
 import io.axiam.sdk.internal.JwksVerifier
@@ -28,6 +29,8 @@ import io.axiam.sdk.internal.NoSessionCredentialsNetworkInterceptor
 import io.axiam.sdk.internal.RefreshGuard
 import io.axiam.sdk.internal.RevocationFeed
 import io.axiam.sdk.internal.SessionState
+import io.axiam.sdk.internal.UrlPolicy
+import io.axiam.sdk.internal.Sessionless
 import io.axiam.sdk.internal.TlsFactory
 import io.axiam.sdk.oidc.AuthorizationRequest
 import io.axiam.sdk.oidc.DeviceAuthorization
@@ -68,6 +71,7 @@ import io.axiam.sdk.opaque.KsfParams
 import io.axiam.sdk.opaque.Opaque
 import io.axiam.sdk.opaque.OpaqueEnrollment
 import io.axiam.sdk.account.LinkProof
+import io.axiam.sdk.account.SecondFactorProof
 import io.axiam.sdk.account.MfaEnrollment
 import io.axiam.sdk.account.MyProviderLinks
 import io.axiam.sdk.account.NativeProviderLinkStart
@@ -89,6 +93,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.add
@@ -266,6 +271,7 @@ class AxiamClient private constructor(
         val tenantId: String,
         val expectedIssuer: String?,
         val revocationFeed: RevocationFeed?,
+        val epochSeconds: () -> Long,
         val guardPolicy: GuardPolicy,
         val httpClient: OkHttpClient,
         val refreshGuard: RefreshGuard,
@@ -325,6 +331,8 @@ class AxiamClient private constructor(
                     // Read-only: SessionState.guardSessionCookies is the only writer (§9 rule 8).
                     .cookieJar(okhttp3.JavaNetCookieJar(readOnly(cookieManager)))
                     .sslSocketFactory(tls.sslContext.socketFactory, tls.trustManager)
+                    // §6 (contract 1.77): a redirect from https to http would leave the encrypted channel.
+                    .followSslRedirects(false)
                     // §6.3: TLS 1.3 only, whatever the base client's specs said; a
                     // base that refused cleartext (loopback dev only) keeps refusing it.
                     .connectionSpecs(
@@ -340,7 +348,7 @@ class AxiamClient private constructor(
                     // credential suppression has to run after BridgeInterceptor has
                     // applied the jar, so it is a network interceptor rather than
                     // living beside the rest of AuthHeaderInterceptor's logic.
-                    .addNetworkInterceptor(NoSessionCredentialsNetworkInterceptor())
+                    .addNetworkInterceptor(NoSessionCredentialsNetworkInterceptor(session))
                     .addNetworkInterceptor(session::guardSessionCookies)
                     .addNetworkInterceptor(NoRedirects)
                     .build()
@@ -379,6 +387,8 @@ class AxiamClient private constructor(
                     presentsClientCertificate = b.clientCertPem != null,
                     // §6: the JWKS fetch (an ID or logout token's key set) uses the same TLS stack.
                     jwksTls = jwksTls,
+                    expectedIssuer = b.expectedIssuer,
+                    epochSeconds = b.epochSeconds,
                     // §5.2 rule 1 / "For C-12" answer 5: every SSO/federation
                     // completion establishes a session with no LoginUserInfo to
                     // read a reach from — reset the gate exactly as
@@ -401,7 +411,9 @@ class AxiamClient private constructor(
                     baseUrl = baseUrl,
                     tenantId = tenantId,
                     expectedIssuer = b.expectedIssuer,
-                    revocationFeed = b.revocationFeed,
+                    revocationFeed = b.revocationFeed
+                        ?: b.revocationFeedInterval?.let { RevocationFeed(Sessionless.of(httpClient), baseUrl, it) },
+                    epochSeconds = b.epochSeconds,
                     guardPolicy = GuardPolicy(
                         b.expectedAudience,
                         b.expectedAudiences,
@@ -525,17 +537,19 @@ class AxiamClient private constructor(
      * telemetry all apply unchanged.
      */
     fun management(): io.axiam.sdk.management.ManagementApi =
-        io.axiam.sdk.management.ManagementApi(
-            io.axiam.sdk.internal.ManagementTransport(
-                http = httpClient,
-                baseUrl = baseUrl,
-                sessionState = session,
-                telemetry = telemetry,
-                retryEnabled = retryEnabled,
-                ensureOpen = ::ensureOpen,
-                actingTenant = actingTenant,
-                refreshGuard = refreshGuard,
-            ),
+        io.axiam.sdk.management.ManagementApi(managementTransport())
+
+    /** [openCheck] runs before every request, after the ids of its path are resolved; tests replace it. */
+    internal fun managementTransport(openCheck: () -> Unit = ::ensureOpen) =
+        io.axiam.sdk.internal.ManagementTransport(
+            http = httpClient,
+            baseUrl = baseUrl,
+            sessionState = session,
+            telemetry = telemetry,
+            retryEnabled = retryEnabled,
+            ensureOpen = openCheck,
+            actingTenant = actingTenant,
+            refreshGuard = refreshGuard,
         )
 
     // ---- CONTRACT.md §27.2/§27.3: the namespace handles, on the client ----
@@ -1037,7 +1051,7 @@ class AxiamClient private constructor(
         if (running != null) {
             // never spend the same single-use refresh token twice
             refreshed = true
-            current = renewedBy(departure, running, needed = !departure.usable)
+            current = renewedBy(departure, running, needed = departure.access == null)
         } else if (!departure.usable && departure.canRefresh) {
             refreshed = true
             current = renewedBy(departure, refreshDetached(departure), needed = true)
@@ -1059,7 +1073,7 @@ class AxiamClient private constructor(
 
     /**
      * The credentials to log out with after [refresh]. A refresh that failed, a `401` included, is
-     * reported when it is [needed]; else the access token held is used.
+     * reported when it is [needed]; else the access token held is used, an expired one included.
      */
     private suspend fun renewedBy(
         departure: Departure,
@@ -1419,7 +1433,7 @@ class AxiamClient private constructor(
      *   otherwise.
      */
     suspend fun opaqueEnrollmentForSelf(password: CharArray): OpaqueEnrollment {
-        val principal = principalTenantId
+        val principal = session.principalTenantScope()
             ?: throw NetworkError(
                 "OPAQUE: no principal tenant is known yet — sign in before building " +
                     "a registration record for your own password",
@@ -1431,15 +1445,16 @@ class AxiamClient private constructor(
      * The shared body of the two enrolment methods; they differ only in the tenant
      * the record is sealed against.
      */
-    private suspend fun enroll(password: CharArray, principalTenant: UUID?): OpaqueEnrollment {
+    private suspend fun enroll(password: CharArray, principalTenant: io.axiam.sdk.internal.ScopeId?): OpaqueEnrollment {
         ensureOpen()
 
         Opaque.startRegistration(password).use { exchange ->
             val started = opaqueStart(
                 OPAQUE_REGISTER_START_PATH,
-                opaqueWorkspaceBody(principalTenant) { put("registration_request", exchange.request) },
+                opaqueWorkspaceBody(principalTenant?.id) { put("registration_request", exchange.request) },
                 "register/start",
-                replayable = true,
+                // the body names a tenant of this session: it goes out under no other (§27.4 rule 3)
+                madeUnder = principalTenant?.generation ?: session.sessionGeneration(),
             )
             val record = withContext(Dispatchers.Default) {
                 exchange.finish(
@@ -1494,12 +1509,12 @@ class AxiamClient private constructor(
         path: String,
         body: JsonObject,
         what: String,
-        replayable: Boolean = false,
+        madeUnder: Long? = null,
         signIn: SignIn? = null,
     ): JsonObject {
         val sent = when {
             signIn != null -> postSignIn(path, body, signIn)
-            replayable -> postReplayable(path, body)
+            madeUnder != null -> replayedOn401(madeUnder) { postJson(path, body, it) }
             else -> postJson(path, body)
         }
         sent.use { response ->
@@ -1587,6 +1602,7 @@ class AxiamClient private constructor(
         scope: String?,
     ): AccessResult {
         ensureOpen()
+        requireWithinLimits(action, scope)
 
         // §17: consult the memo first. Disabled by default, in which case this
         // is one map lookup that always misses.
@@ -1625,6 +1641,22 @@ class AxiamClient private constructor(
      * results are returned in the same order as [checks].
      */
     suspend fun batchCheck(checks: List<AccessCheck>): List<AccessResult> {
+        checks.forEach { requireWithinLimits(it.action, it.scope) }
+        // §11.2 rule 15: the server evaluates at most 100 items a request. A failure of one fails the call.
+        if (checks.size <= MAX_BATCH_ITEMS) return batchCheckRequest(checks)
+        return checks.chunked(MAX_BATCH_ITEMS).flatMap { batchCheckRequest(it) }
+    }
+
+    /** §11.2 rule 15: a name over 256 bytes of UTF-8 is refused here, never cut. */
+    private fun requireWithinLimits(action: String, scope: String?) {
+        for ((name, value) in listOf("action" to action, "scope" to scope)) {
+            if (value != null && value.toByteArray(Charsets.UTF_8).size > MAX_NAME_BYTES) {
+                throw ValidationError("$name is longer than $MAX_NAME_BYTES bytes of UTF-8 (CONTRACT.md §11.2 rule 15)")
+            }
+        }
+    }
+
+    private suspend fun batchCheckRequest(checks: List<AccessCheck>): List<AccessResult> {
         val body = buildJsonObject {
             put(
                 "checks",
@@ -1645,7 +1677,7 @@ class AxiamClient private constructor(
                 throw ErrorMapper.fromHttpStatus(it.code, "batchCheck failed", it)
             }
             val wire = readJson(it)
-            return wire["results"]?.jsonArray?.map { element ->
+            val results = wire["results"]?.jsonArray?.map { element ->
                 val obj = element.jsonObject
                 AccessResult(
                     allowed = obj["allowed"]?.jsonPrimitive?.boolean ?: false,
@@ -1653,6 +1685,11 @@ class AxiamClient private constructor(
                     reasonCode = obj["reason_code"]?.jsonPrimitive?.contentOrNull(),
                 )
             } ?: emptyList()
+            // Results are read by position, so a short or long list answers the wrong checks.
+            if (results.size != checks.size) {
+                throw NetworkError("batchCheck: the server answered ${results.size} results for ${checks.size} checks")
+            }
+            return results
         }
     }
 
@@ -1661,7 +1698,7 @@ class AxiamClient private constructor(
      * returns the [AxiamUser] to inject.
      *
      * Applies the CONTRACT.md §10.1 **minimum local-verification set** in
-     * full — EdDSA signature against the org JWKS with `alg` pinned before
+     * full — EdDSA or ES384 signature against the org JWKS with `alg` checked before
      * key lookup, REQUIRED `exp`, `nbf` when present, REQUIRED `tenant_id`
      * asserted against the configured tenant, `iss`/`aud` when this client
      * was configured with an expected value (see [Builder.expectedIssuer] /
@@ -1727,6 +1764,7 @@ class AxiamClient private constructor(
             claims = claims,
             configuredTenantId = tenantId,
             expectedIssuer = expectedIssuer,
+            nowEpochSec = core.epochSeconds(),
         )
         // Rule 6 — at least one of the expected audiences, unless the application opted out.
         if (!policy.acceptAnyTenantAudience && claims.audience.orEmpty().none { it in policy.audiences }) {
@@ -1778,7 +1816,7 @@ class AxiamClient private constructor(
             roles ?: emptyList(),
             scopes,
             rolesClaimPresent = roles != null,
-            permissions = JwksVerifier.unexpiredPermissions(claims),
+            permissions = JwksVerifier.unexpiredPermissions(claims, core.epochSeconds()),
         )
     }
 
@@ -2400,7 +2438,8 @@ class AxiamClient private constructor(
      * alone must not plant one.
      *
      * [currentPassword] is sent as `current_password` when given and omitted when `null`
-     * (the account's first factor, or a directory-held password). Never logged, cached or
+     * (the first factor of an account whose password AXIAM holds). An account whose password a
+     * directory holds sends that password for every factor, the first included. Never logged, cached or
      * replayed; a wrong one is `401` ([AuthError]) and counts toward the tenant's lockout,
      * so the request is not re-sent after it.
      */
@@ -2409,13 +2448,31 @@ class AxiamClient private constructor(
         credentialName: String,
         response: String,
         currentPassword: Sensitive<String>?,
+    ): WebauthnCredential = webauthnRegisterFinish(
+        stateToken, credentialName, response, currentPassword?.let { LinkProof.password(it) }, null,
+    )
+
+    /**
+     * [webauthnRegisterFinish] with the proofs of contract 1.77 (§5.2 rule 4): [proof] is the
+     * password or the token of a step-up at a linked provider, [factorProof] the factor the account
+     * already has.
+     *
+     * @throws io.axiam.sdk.errors.SecondFactorRequired when [factorProof] is needed and missing
+     */
+    suspend fun webauthnRegisterFinish(
+        stateToken: Sensitive<String>,
+        credentialName: String,
+        response: String,
+        proof: LinkProof?,
+        factorProof: SecondFactorProof?,
     ): WebauthnCredential {
         ensureOpen()
         requireWebauthnSession("webauthnRegisterFinish")
 
-        val extra = LinkedHashMap<String, String>()
-        extra["credential_name"] = credentialName
-        currentPassword?.let { extra["current_password"] = it.expose() }
+        val extra = LinkedHashMap<String, JsonElement>()
+        extra["credential_name"] = JsonPrimitive(credentialName)
+        proof?.member()?.let { (name, value) -> extra[name] = value }
+        factorProof?.member()?.let { (name, value) -> extra[name] = value }
         val body = webauthnFinishBody(
             stateToken,
             response,
@@ -2437,6 +2494,20 @@ class AxiamClient private constructor(
                 algorithm = wire["algorithm"]?.jsonPrimitive?.contentOrNull,
             )
         }
+    }
+
+    /**
+     * `POST /api/v1/auth/webauthn/step-up/start` (CONTRACT.md §24.1, contract 1.77): the challenge
+     * for a passkey or security key of the signed-in account. It signs nobody in and changes neither
+     * session nor tokens. Run the ceremony, then give the state token and the authenticator's answer
+     * to [io.axiam.sdk.account.SecondFactorProof.webauthn].
+     *
+     * @throws AuthError with no session, or when the account has no passkey or security key
+     */
+    suspend fun webauthnStepUpStart(): WebauthnChallenge {
+        ensureOpen()
+        requireWebauthnSession("webauthnStepUpStart")
+        return webauthnStart(WEBAUTHN_STEP_UP_START_PATH, JsonObject(emptyMap()), replayable = true)
     }
 
     /**
@@ -2496,8 +2567,8 @@ class AxiamClient private constructor(
             response,
             "webauthnSetupRegisterFinish",
             extraFields = mapOf(
-                "setup_token" to setupToken.expose(),
-                "credential_name" to credentialName,
+                "setup_token" to JsonPrimitive(setupToken.expose()),
+                "credential_name" to JsonPrimitive(credentialName),
             ),
         )
         postRawJsonCredentialFree(WEBAUTHN_SETUP_REGISTER_FINISH_PATH, body, signIn).use { http ->
@@ -2628,7 +2699,7 @@ class AxiamClient private constructor(
         stateToken: Sensitive<String>,
         response: String,
         operation: String,
-        extraFields: Map<String, String> = emptyMap(),
+        extraFields: Map<String, JsonElement> = emptyMap(),
     ): String {
         val trimmed = response.trim()
         val parsed = try {
@@ -2650,7 +2721,7 @@ class AxiamClient private constructor(
             appendJsonString(this, "state_token", stateToken.expose())
             for ((key, value) in extraFields) {
                 append(',')
-                appendJsonString(this, key, value)
+                append(JsonPrimitive(key)).append(':').append(value)
             }
             append(",\"response\":")
             append(trimmed)
@@ -2775,8 +2846,8 @@ class AxiamClient private constructor(
      * [mfaEnroll] offered. Returns whether MFA is now enabled.
      * Takes a console sign-in only: a token minted for an OAuth2 client is `403` (§34.11 (a)).
      *
-     * Sends no `current_password`: right for the account's **first** factor (or an
-     * account whose password a directory holds). Once the account has a confirmed factor
+     * Sends no `current_password`: right only for the **first** factor of an account whose password
+     * AXIAM holds (a directory account sends its directory password, always). Once the account has a confirmed factor
      * the server answers `400 validation_error` without one (contract 1.74, §5.2 rule 4) —
      * use the two-argument overload.
      */
@@ -2791,12 +2862,21 @@ class AxiamClient private constructor(
      * and counts toward the tenant's lockout, so this request is never re-sent after it —
      * not even by a refresh-and-retry.
      */
-    suspend fun mfaConfirm(totpCode: String, currentPassword: Sensitive<String>?): Boolean {
+    suspend fun mfaConfirm(totpCode: String, currentPassword: Sensitive<String>?): Boolean =
+        mfaConfirm(totpCode, currentPassword?.let { LinkProof.password(it) }, null)
+
+    /**
+     * [mfaConfirm] with the proofs of contract 1.77 (§5.2 rule 4): [proof] is the password or the
+     * token of a step-up at a linked provider, [factorProof] the factor the account already has.
+     * [totpCode] is the code of the **new** app.
+     *
+     * @throws io.axiam.sdk.errors.SecondFactorRequired when [factorProof] is needed and missing
+     */
+    suspend fun mfaConfirm(totpCode: String, proof: LinkProof?, factorProof: SecondFactorProof?): Boolean {
         ensureOpen()
-        val body = buildJsonObject {
-            put("totp_code", totpCode)
-            currentPassword?.let { put("current_password", it.expose()) }
-        }
+        val body = JsonObject(
+            listOfNotNull("totp_code" to JsonPrimitive(totpCode), proof?.member(), factorProof?.member()).toMap(),
+        )
         postJson(MFA_CONFIRM_PATH, body).use { http ->
             if (http.code != 200) {
                 throw ErrorMapper.fromHttpStatus(http.code, "mfaConfirm failed", http)
@@ -3262,6 +3342,73 @@ class AxiamClient private constructor(
         return providerLinks.acceptOffer(offer, proof)
     }
 
+    // ---- §38.1 rule 20 (contract 1.77): the same operations with the second factor ----
+
+    /** [acceptProviderLinkOffer] for an account that has a second factor ([SecondFactorRequired]). */
+    suspend fun acceptProviderLinkOffer(
+        offer: Sensitive<String>,
+        proof: LinkProof?,
+        factorProof: SecondFactorProof?,
+    ): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.acceptOffer(offer, proof, factorProof)
+    }
+
+    /** [startProviderLinkWithProof] for an account that has a second factor. */
+    suspend fun startProviderLinkWithProof(
+        federationConfigId: UUID,
+        redirectUri: String,
+        proof: LinkProof,
+        invitationToken: Sensitive<String>?,
+        factorProof: SecondFactorProof?,
+    ): ProviderLinkStart {
+        ensureOpen()
+        return providerLinks.start(
+            "startProviderLinkWithProof", federationConfigId, redirectUri, proof, invitationToken, factorProof,
+        )
+    }
+
+    /** [unlinkProviderWithProof] for an account that has a second factor. */
+    suspend fun unlinkProviderWithProof(linkId: UUID, proof: LinkProof, factorProof: SecondFactorProof?) {
+        ensureOpen()
+        providerLinks.unlink("unlinkProviderWithProof", linkId, proof, factorProof)
+    }
+
+    /** [linkProviderIdTokenWithProof] for an account that has a second factor. */
+    suspend fun linkProviderIdTokenWithProof(
+        provider: String,
+        idToken: Sensitive<String>,
+        nonce: Sensitive<String>,
+        proof: LinkProof,
+        state: String?,
+        factorProof: SecondFactorProof?,
+    ): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.native("linkProviderIdTokenWithProof", provider, idToken, nonce, proof, state, factorProof)
+    }
+
+    /** [completeProviderLink] for an application with its own callback page (§12.1 rule 12e). */
+    suspend fun completeProviderLink(
+        state: String,
+        code: Sensitive<String>,
+        callbackConfigId: UUID?,
+        iss: String?,
+    ): ProviderLinkResult {
+        ensureOpen()
+        return providerLinks.complete(state, code, callbackConfigId, iss)
+    }
+
+    /** [completeProviderLinkStepUp] for an application with its own callback page (§12.1 rule 12e). */
+    suspend fun completeProviderLinkStepUp(
+        state: String,
+        code: Sensitive<String>,
+        callbackConfigId: UUID?,
+        iss: String?,
+    ): ProviderLinkStepUp {
+        ensureOpen()
+        return providerLinks.completeStepUp(state, code, callbackConfigId, iss)
+    }
+
     // ---- §26 Pushed Authorization Requests (RFC 9126) --------------------
 
     /**
@@ -3360,8 +3507,10 @@ class AxiamClient private constructor(
      * sent twice. As with a management call, the `401` itself reaches the caller when the refresh
      * fails.
      */
-    private suspend fun replayedOn401(attempt: suspend (SessionTag) -> Response): Response {
-        val sentUnder = session.sessionGeneration()
+    private suspend fun replayedOn401(attempt: suspend (SessionTag) -> Response): Response =
+        replayedOn401(session.sessionGeneration(), attempt)
+
+    private suspend fun replayedOn401(sentUnder: Long, attempt: suspend (SessionTag) -> Response): Response {
         val first = attempt(SessionTag(sentUnder, true))
         if (first.code != 401 || session.deviceToken() != null) return first
         val observed = session.refreshableAccessToken() ?: return first
@@ -3638,6 +3787,9 @@ class AxiamClient private constructor(
         internal var acceptAnyTenantAudience: Boolean = false
         internal var acceptPermissionTokens: Boolean = false
         internal var revocationFeed: RevocationFeed? = null
+
+        /** Test seam: the wall clock token times are judged against, in epoch seconds. */
+        internal var epochSeconds: () -> Long = { System.currentTimeMillis() / 1000 }
         internal var actingTenant: UUID? = null
 
         /**
@@ -3698,6 +3850,17 @@ class AxiamClient private constructor(
          * the guards that should poll once between them rather than once each.
          */
         fun revocationFeed(feed: RevocationFeed) = apply { revocationFeed = feed }
+
+        /**
+         * As the other `revocationFeed`, with a feed of this deployment's base URL built on the
+         * client's own HTTP stack (its `customCa`, client identity and TLS floor) and carrying
+         * nothing of its session (CONTRACT.md §10.4 rule 2).
+         */
+        @JvmOverloads
+        fun revocationFeed(pollIntervalSeconds: Long = RevocationFeed.DEFAULT_POLL_INTERVAL_SECONDS) =
+            apply { revocationFeedInterval = pollIntervalSeconds }
+
+        internal var revocationFeedInterval: Long? = null
 
         /**
          * The audience the §10 guard ([AxiamClient.verifySession] and the Ktor
@@ -3771,7 +3934,13 @@ class AxiamClient private constructor(
             clientKeyPem = Sensitive.of(keyPem)
         }
 
-        /** Adopt a base OkHttpClient's non-TLS/jar config; the SDK re-applies its own. */
+        /**
+         * Adopt a base OkHttpClient's configuration. The SDK sets its own trust manager, TLS socket
+         * factory, connection specs (TLS 1.3) and cookie jar. The base client's **host name
+         * verifier**, interceptors, DNS and proxy stay: whoever supplies the client answers for host
+         * name verification and for what these do (CONTRACT.md §6). A verifier that accepts any name
+         * removes the check of the server's identity.
+         */
         fun httpClient(client: OkHttpClient) = apply { overrideHttpClient = client }
 
         fun connectTimeout(d: Duration) = apply { connectTimeout = d }
@@ -3910,6 +4079,9 @@ class AxiamClient private constructor(
         private const val LOGOUT_PATH = "/api/v1/auth/logout"
         private const val DEVICE_AUTH_PATH = "/api/v1/auth/device"
         private const val WEBAUTHN_REGISTER_START_PATH = "/api/v1/auth/webauthn/register/start"
+        private const val MAX_BATCH_ITEMS = 100
+        private const val MAX_NAME_BYTES = 256
+        private const val WEBAUTHN_STEP_UP_START_PATH = "/api/v1/auth/webauthn/step-up/start"
         private const val WEBAUTHN_REGISTER_FINISH_PATH = "/api/v1/auth/webauthn/register/finish"
         private const val WEBAUTHN_AUTH_START_PATH = "/api/v1/auth/webauthn/authenticate/start"
         private const val WEBAUTHN_AUTH_FINISH_PATH = "/api/v1/auth/webauthn/authenticate/finish"
@@ -3974,35 +4146,23 @@ class AxiamClient private constructor(
         }
 
         /**
-         * SEC-073 / CONTRACT.md §6: reject a plaintext (non-`https`) [baseUrl]
-         * at construction, so a misconfigured `http://` endpoint can never
-         * silently carry login credentials, the bearer session cookie, the
-         * CSRF token, or the tenant header in cleartext.
+         * SEC-073 / CONTRACT.md §6: refuse at construction a [baseUrl] that is
+         * not `https` (see [UrlPolicy] for the loopback exception), so that a
+         * misconfigured `http://` endpoint never carries login credentials, the
+         * session cookie, the CSRF token or the tenant header in cleartext.
          *
-         * The sole exception is a loopback host (`localhost`, `127.0.0.1`,
-         * `::1`) so local development against a non-TLS dev server still
-         * works — the same carve-out the Rust SDK's `ensure_secure_scheme`
-         * uses (there is no flag to disable the check for a routable host).
-         *
-         * @throws AuthError if [baseUrl] does not parse as an `http(s)` URL,
-         *   or parses with a non-`https` scheme against a non-loopback host.
+         * @throws AuthError if [baseUrl] does not parse as an `http(s)` URL with
+         *   a host, or is `http` on a host that is not loopback.
          */
         private fun ensureSecureBaseUrl(baseUrl: String) {
-            val parsed = baseUrl.toHttpUrlOrNull()
-                ?: throw AuthError("baseUrl is not a valid http(s) URL: $baseUrl")
-            if (parsed.scheme.equals("https", ignoreCase = true)) return
-            if (isLoopbackHost(parsed.host)) return
+            if (UrlPolicy.parse(baseUrl) != null) return
             throw AuthError(
-                "baseUrl must use the encrypted \"https://\" scheme (got \"${parsed.scheme}://\"); " +
-                    "plaintext transport is refused because it would expose tenant identifiers, CSRF " +
-                    "tokens, and session cookies — the only exception is a loopback host " +
-                    "(localhost/127.0.0.1/::1) for local development (SEC-073, CONTRACT.md §6).",
+                "baseUrl must be a URL with the \"https://\" scheme; plaintext transport is refused " +
+                    "because it would expose tenant identifiers, CSRF tokens and session cookies — the " +
+                    "only exception is a loopback host (localhost, 127.0.0.0/8, [::1]) for local " +
+                    "development (SEC-073, CONTRACT.md §6).",
             )
         }
-
-        /** The sole plaintext exception (SEC-073): loopback / localhost literals only — never DNS-resolved. */
-        private fun isLoopbackHost(host: String): Boolean =
-            host.equals("localhost", ignoreCase = true) || host == "127.0.0.1" || host == "::1"
 
         private fun kotlinx.serialization.json.JsonPrimitive.contentOrNull(): String? =
             if (this is kotlinx.serialization.json.JsonNull) null else content

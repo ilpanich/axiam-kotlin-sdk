@@ -122,6 +122,16 @@ class SessionState(
     fun isBaseHost(host: String?): Boolean = host != null && host.equals(baseUri.host, ignoreCase = true)
 
     /**
+     * `true` only when [url] is at the base URL's origin: scheme, host and port. Only such a request
+     * may carry the session.
+     */
+    fun isBaseOrigin(url: HttpUrl): Boolean = baseOrigin.let {
+        url.scheme == it.scheme && url.host == it.host && url.port == it.port
+    }
+
+    private val baseOrigin: HttpUrl by lazy { baseUrl.toHttpUrl() }
+
+    /**
      * `true` when [encodedPath] is under this session's own `/oauth2/` prefix
      * (the base URL's path, if any, then `/oauth2/`). CONTRACT.md §12.1 rule 3
      * (contract 1.62): no session or adopted credential is attached to such a
@@ -294,10 +304,10 @@ class SessionState(
             signOut()
             return@synchronized null
         }
-        val current = cachedAccessToken()
-        val access = refreshableAccessToken()
-        val claims = access?.let { decodeUnverifiedClaims(it) }
-        val usable = current != null &&
+        val access = cachedAccessToken()
+        // the ids a refresh names outlive the access cookie
+        val claims = refreshableAccessToken()?.let { decodeUnverifiedClaims(it) }
+        val usable = access != null &&
             (claims == null || claims.exp <= 0 || claims.exp * 1000L > System.currentTimeMillis())
         val jar = okhttp3.JavaNetCookieJar(cookieManager)
         val departure = Departure(
@@ -308,7 +318,8 @@ class SessionState(
             refreshCookies = jar.loadForRequest((baseUrl + REFRESH_PATH).toHttpUrl()),
             tenantId = claims?.tenantId,
             orgId = claims?.let { resolveOrgId(it) }?.toString(),
-            inFlight = inFlight?.answer,
+            // §9 rule 9: an earlier session's refresh has no part in ending this one
+            inFlight = inFlight?.takeIf { it.generation == generation }?.answer,
         )
         inFlight = null
         signOut()
@@ -330,7 +341,7 @@ class SessionState(
     /**
      * The network interceptor behind CONTRACT.md §9 rule 8, and the only writer of the jar (the
      * client's cookie handler is read-only). It runs below OkHttp's cookie handling: a request that
-     * belongs to a replaced session is not sent, and a response's cookies and CSRF token are
+     * belongs to a replaced session or an overtaken sign-in is not sent, and a response's cookies and CSRF token are
      * stored only while the session that asked is still the current one. A sign-in's are held for
      * [adopt].
      */
@@ -341,7 +352,7 @@ class SessionState(
         val signIn = request.tag(SignIn::class.java)
         val sent = request.tag(SessionTag::class.java)
         if (signIn != null) {
-            requireNotEnded(signIn)
+            requireNotOvertaken(signIn)
         } else if (attempt == null && sent != null && sent.required) {
             requireSameSession(sent.generation)
         }
@@ -377,7 +388,7 @@ class SessionState(
             }
             if (askedUnder != generation) return response
             if (cookies.isNotEmpty()) okhttp3.JavaNetCookieJar(cookieManager).saveFromResponse(url, cookies)
-            if (token != null && isBaseHost(url.host)) csrf.set(token)
+            if (token != null && isBaseOrigin(url)) csrf.set(token)
             val setsSession = cookies.any { it.name == ACCESS_COOKIE || it.name == REFRESH_COOKIE }
             // Cookies re-issued outside a refresh: a refresh in flight is stale.
             if (attempt == null && setsSession) generation++
@@ -581,6 +592,20 @@ class SessionState(
             null
         }
     }
+
+    /** [resolvedOrgId], with the session it was taken from unless it is the configured one. */
+    internal fun orgScope(): ScopeId? =
+        configuredOrgId?.let { ScopeId(it, null) } ?: ofSession(::resolvedOrgId)
+
+    /** [resolvedTenantId], with the session it was taken from. */
+    internal fun tenantScope(): ScopeId? = ofSession(::resolvedTenantId)
+
+    /** The tenant of the signed-in principal's record, with the session it was taken from. */
+    internal fun principalTenantScope(): ScopeId? = ofSession(principalTenant::get)
+
+    /** Reads an id and the generation it belongs to in one step. */
+    private fun ofSession(read: () -> UUID?): ScopeId? =
+        synchronized(commitLock) { read()?.let { ScopeId(it, generation) } }
 
     private fun resolveOrgId(fallback: Claims): UUID? {
         configuredOrgId?.let { return it }

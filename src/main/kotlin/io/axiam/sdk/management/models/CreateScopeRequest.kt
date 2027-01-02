@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
  * The CreateScopeRequest schema from the server's OpenAPI document.
  *
  * @property description the server's description field
- * @property name the server's name field
+ * @property name At most 256 bytes of UTF-8.
  */
 @Serializable
 data class CreateScopeRequest(

@@ -14,10 +14,10 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * The JWS algorithm a CIBA client signs its authentication requests with (CIBA Core §4
- * `backchannel_authentication_request_signing_alg`, §7.1.1). Exactly the three algorithms AXIAM
- * verifies on any client-signed JWT (`axiam_oauth2::jose::PERMITTED_ALGORITHMS`): FAPI 2.0
- * §5.3.1.1's list. A registration naming anything else — `RS256`, `HS256`, `none` — is refused
- * rather than stored, so no row can hold an algorithm the verifier would not honour (D-61).
+ * `backchannel_authentication_request_signing_alg`, §7.1.1). Exactly the algorithms AXIAM verifies
+ * on any client-signed JWT (`axiam_oauth2::jose::PERMITTED_ALGORITHMS`): FAPI 2.0 §5.3.1.1's list
+ * and ES384. A registration naming anything else — `RS256`, `HS256`, `none` — is refused rather
+ * than stored, so no row can hold an algorithm the verifier would not honour (D-61).
  *
  * Each constant carries the spelling the server uses on the wire, so the Kotlin name can follow
  * Kotlin's conventions without changing what is sent.
@@ -36,6 +36,8 @@ enum class CibaRequestSigningAlg(val wire: String) {
     ES256("ES256"),
 
     ED_DSA("EdDSA"),
+
+    ES384("ES384"),
 
     /** A value this SDK's copy of the spec does not list; never sent, see the type's doc. */
     UNKNOWN("");

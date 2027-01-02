@@ -75,6 +75,7 @@ internal class ProviderLinkSupport(
         redirectUri: String,
         proof: LinkProof,
         invitationToken: Sensitive<String>?,
+        factorProof: SecondFactorProof? = null,
     ): ProviderLinkStart {
         requireConsoleSession(op)
         // §38.1 rule 11: `redirect_uri` is passed verbatim; the server checks it against the
@@ -85,6 +86,7 @@ internal class ProviderLinkSupport(
                 put("redirect_uri", JsonPrimitive(redirectUri))
                 plusAssign(proof.member())
                 invitationToken?.let { put("invitation_token", JsonPrimitive(it.expose())) }
+                factorProof?.member()?.let { plusAssign(it) }
             },
         )
         return started(op, post(op, "$LINKS_PATH/start", body))
@@ -97,25 +99,36 @@ internal class ProviderLinkSupport(
         return started(op, post(op, "$LINKS_PATH/step-up/start", body))
     }
 
-    suspend fun completeStepUp(state: String, code: Sensitive<String>): ProviderLinkStepUp {
+    suspend fun completeStepUp(
+        state: String,
+        code: Sensitive<String>,
+        callbackConfigId: UUID? = null,
+        iss: String? = null,
+    ): ProviderLinkStepUp {
         val op = "completeProviderLinkStepUp"
         requireConsoleSession(op)
-        val wire = post(op, "$LINKS_PATH/step-up/complete", strings("state" to state, "code" to code.expose()))
+        val wire = post(op, "$LINKS_PATH/step-up/complete", callback(state, code, callbackConfigId, iss))
         return ProviderLinkStepUp(
             stepUpToken = Sensitive.of(string(op, wire, "step_up_token")),
             expiresInSecs = seconds(op, wire),
         )
     }
 
-    suspend fun complete(state: String, code: Sensitive<String>): ProviderLinkResult {
+    suspend fun complete(
+        state: String,
+        code: Sensitive<String>,
+        callbackConfigId: UUID? = null,
+        iss: String? = null,
+    ): ProviderLinkResult {
         val op = "completeProviderLink"
         requireConsoleSession(op)
-        return result(op, post(op, "$LINKS_PATH/complete", strings("state" to state, "code" to code.expose())))
+        return result(op, post(op, "$LINKS_PATH/complete", callback(state, code, callbackConfigId, iss)))
     }
 
-    suspend fun unlink(op: String, linkId: UUID, proof: LinkProof) {
+    suspend fun unlink(op: String, linkId: UUID, proof: LinkProof, factorProof: SecondFactorProof? = null) {
         requireConsoleSession(op)
-        sendForNothing(op, "DELETE", "$LINKS_PATH/$linkId", JsonObject(mapOf(proof.member())))
+        val body = JsonObject(listOfNotNull(proof.member(), factorProof?.member()).toMap())
+        sendForNothing(op, "DELETE", "$LINKS_PATH/$linkId", body)
     }
 
     suspend fun startNative(provider: String): NativeProviderLinkStart {
@@ -137,6 +150,7 @@ internal class ProviderLinkSupport(
         nonce: Sensitive<String>,
         proof: LinkProof,
         state: String?,
+        factorProof: SecondFactorProof? = null,
     ): ProviderLinkResult {
         requireConsoleSession(op)
         // `provider` is sent exactly as given (§37.2 rule 2): the config UUID or its slug.
@@ -148,6 +162,7 @@ internal class ProviderLinkSupport(
                 put("nonce", JsonPrimitive(nonce.expose()))
                 plusAssign(proof.member())
                 state?.let { put("state", JsonPrimitive(it)) }
+                factorProof?.member()?.let { plusAssign(it) }
             },
         )
         return result(op, post(op, "$LINKS_PATH/native", body))
@@ -173,10 +188,14 @@ internal class ProviderLinkSupport(
     suspend fun declineOffer(offer: Sensitive<String>) =
         sendForNothing("declineProviderLinkOffer", "POST", "$OFFER_PATH/decline", strings("offer" to offer.expose()))
 
-    suspend fun acceptOffer(offer: Sensitive<String>, proof: LinkProof?): ProviderLinkResult {
+    suspend fun acceptOffer(
+        offer: Sensitive<String>,
+        proof: LinkProof?,
+        factorProof: SecondFactorProof? = null,
+    ): ProviderLinkResult {
         val op = "acceptProviderLinkOffer"
         requireConsoleSession(op)
-        val body = JsonObject(strings("offer" to offer.expose()) + listOfNotNull(proof?.member()))
+        val body = JsonObject(strings("offer" to offer.expose()) + listOfNotNull(proof?.member(), factorProof?.member()))
         return result(op, post(op, "$LINKS_PATH/offer/complete", body))
     }
 
@@ -236,6 +255,16 @@ internal class ProviderLinkSupport(
         send(operation, method, path, body).use {
             if (it.code != 204 && it.code != 200) throw errorFor(operation, it)
         }
+
+    /** §12.1 rule 12e: the two optional members go as given, or not at all. */
+    private fun callback(state: String, code: Sensitive<String>, callbackConfigId: UUID?, iss: String?) = strings(
+        *listOfNotNull(
+            "state" to state,
+            "code" to code.expose(),
+            callbackConfigId?.let { "callback_config_id" to it.toString() },
+            iss?.let { "iss" to it },
+        ).toTypedArray(),
+    )
 
     private fun strings(vararg members: Pair<String, String>) = JsonObject(members.toMap().mapValues { JsonPrimitive(it.value) })
 

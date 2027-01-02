@@ -32,6 +32,7 @@ import kotlinx.serialization.Serializable
  * @property dpopRequireNonce the server's dpop_require_nonce field
  * @property grantTypes the server's grant_types field
  * @property id the server's id field
+ * @property idTokenSignedResponseAlg the server's id_token_signed_response_alg field
  * @property jwks X5.1 — echoed so an operator can confirm which key source is registered. The
  *     document itself is public key material, so returning it leaks nothing; a `jwks_uri` is
  *     likewise public by construction.
@@ -81,6 +82,7 @@ data class OAuth2ClientResponse(
     @SerialName("dpop_require_nonce") val dpopRequireNonce: Boolean,
     @SerialName("grant_types") val grantTypes: List<String>,
     @SerialName("id") val id: @Serializable(with = UuidSerializer::class) UUID,
+    @SerialName("id_token_signed_response_alg") val idTokenSignedResponseAlg: TokenSigningAlg? = null,
     @SerialName("jwks") val jwks: String? = null,
     @SerialName("jwks_uri") val jwksUri: String? = null,
     @SerialName("last_authorized_at") val lastAuthorizedAt: @Serializable(with = InstantSerializer::class) Instant? = null,

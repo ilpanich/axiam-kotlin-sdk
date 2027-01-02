@@ -215,6 +215,17 @@ data class ApplyReport(val steps: List<AppliedStep>) {
          */
         var restoreError: Throwable? = null
             internal set
+
+        /**
+         * `true` when a changed role grant was revoked and its replacement was then refused
+         * (CONTRACT.md §27.6.1 item 5): the role holds **neither** the old nor the new grant of the
+         * permission. Losing a `deny` widens access. The next run plans a `Create`.
+         *
+         * Like [restoreError] it is not a constructor property: it takes no part in `equals` or
+         * `toString`, and `copy` drops it.
+         */
+        var roleHoldsNeither: Boolean = false
+            internal set
     }
 
     /**

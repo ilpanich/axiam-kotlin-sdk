@@ -10,11 +10,14 @@ import kotlinx.serialization.Serializable
  * Body for recording an OIDC scope-release consent.
  *
  * @property clientId The relying party the claims would be released to.
+ * @property resource The RFC 8707 `resource` of the authorization request, if it names one.
+ *     Recorded for a self-registered client only, whose consent covers that target and no other.
  * @property scopes The sensitive scopes being consented to. Order does not matter; the record
  *     is written in the canonical order so that the same consent has one name.
  */
 @Serializable
 data class GrantScopeConsent(
     @SerialName("client_id") val clientId: String,
+    @SerialName("resource") val resource: String? = null,
     @SerialName("scopes") val scopes: List<String>,
 )

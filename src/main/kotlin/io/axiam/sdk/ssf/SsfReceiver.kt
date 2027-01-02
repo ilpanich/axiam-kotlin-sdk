@@ -2,10 +2,9 @@ package io.axiam.sdk.ssf
 
 import io.axiam.sdk.internal.readText
 import com.nimbusds.jose.JWSObject
-import com.nimbusds.jose.crypto.Ed25519Verifier
-import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.jwk.JWKSet
-import com.nimbusds.jose.jwk.OctetKeyPair
+import com.nimbusds.jose.jwk.JWK
 import io.axiam.sdk.internal.TimeClaims
 import io.axiam.sdk.AxiamClient
 import io.axiam.sdk.errors.AuthError
@@ -18,9 +17,14 @@ import io.axiam.sdk.internal.Jwks
 import io.axiam.sdk.internal.Retry
 import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.Sessionless
+import io.axiam.sdk.internal.UrlPolicy
 import io.axiam.sdk.telemetry.TelemetryEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,7 +39,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -115,6 +118,8 @@ class SsfReceiver private constructor(
     private val bare: OkHttpClient by lazy { Sessionless.of(client.okHttpClient()) }
 
     private val keyLock = Mutex()
+    private val fetches = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var flight: Deferred<JWKSet>? = null
     private var jwksUrl: HttpUrl? = null
     private var jwks: JWKSet? = null
     private var jwksFetchedNanos: Long = 0L
@@ -144,10 +149,10 @@ class SsfReceiver private constructor(
      *  1. three base64url parts, a JSON-object header and payload [`malformed`];
      *  2. `typ` `secevent+jwt` or `application/secevent+jwt`, any case
      *     [`invalid_type`];
-     *  3. `alg` exactly `EdDSA` [`invalid_key`];
+     *  3. `alg` exactly `EdDSA` or `ES384` [`invalid_key`];
      *  4. the `kid` in the configured JWKS (cached for [JWKS_CACHE_LIFETIME])
      *     — on a miss, ONE refetch, at most once a minute [`invalid_key`];
-     *  5. the Ed25519 signature [`invalid_key`];
+     *  5. the signature, under a key of the type `alg` is bound to [`invalid_key`];
      *  6. `iss` equal to the configured issuer [`invalid_issuer`];
      *  7. `aud` equal to, or an array containing, the audience [`invalid_audience`];
      *  8. no `exp`, no `sub`; a non-empty `jti`, an object `sub_id`; `events`
@@ -203,6 +208,10 @@ class SsfReceiver private constructor(
      * in [SsfPollResult.unjudged], emitting a [TelemetryEvent.SsfUnjudged]
      * (§19.1); when it had accepted none, it raises the failure (a
      * [NetworkError] for a fetch), having recorded nothing.
+     *
+     * **A cancelled `poll`** that had already accepted a SET throws [SsfPollCancelledException],
+     * a [CancellationException] carrying what it judged. Catch it inside the cancelled coroutine:
+     * `withTimeout` replaces it at its own boundary. Acknowledge those events once processed.
      *
      * @param streamId the stream's id (path-escaped)
      * @param options what to send
@@ -268,7 +277,11 @@ class SsfReceiver private constructor(
             } catch (e: SetVerificationError) {
                 refused += RefusedSet(jti, e.failureReason)
             } catch (e: CancellationException) {
-                throw e
+                // §32.7: the SETs already accepted are recorded, so they travel with the cancellation.
+                if (events.isEmpty()) throw e
+                throw SsfPollCancelledException(
+                    SsfPollResult(events, moreAvailable, refused, sets.drop(index).map { it.key }),
+                ).also { it.initCause(e) }
             } catch (e: Exception) {
                 // §34.2 P1/P3: a key fetch or a replay store that cannot answer
                 // is no verdict, and this SET and every one after it are left
@@ -308,15 +321,16 @@ class SsfReceiver private constructor(
             throw refuse(SetFailureReason.INVALID_TYPE, "typ is not secevent+jwt")
         }
         // 3.
-        if (header.string("alg") != "EdDSA") {
-            throw refuse(SetFailureReason.INVALID_KEY, "alg is not EdDSA")
+        val alg = header.string("alg")?.let { JWSAlgorithm.parse(it) }
+        if (!Jwks.isSupported(alg)) {
+            throw refuse(SetFailureReason.INVALID_KEY, "alg is not EdDSA or ES384")
         }
         // 4.
         val kid = header.string("kid") ?: throw refuse(SetFailureReason.INVALID_KEY, "no kid")
-        val key = keyFor(kid) ?: throw refuse(SetFailureReason.INVALID_KEY, "no key for the kid in the JWKS")
+        val key = keyFor(kid, alg!!) ?: throw refuse(SetFailureReason.INVALID_KEY, "no key for the kid in the JWKS")
         // 5.
         val verified = try {
-            JWSObject.parse(set).verify(Ed25519Verifier(key.toPublicJWK()))
+            Jwks.verifies(JWSObject.parse(set), key)
         } catch (_: Exception) {
             false
         }
@@ -398,7 +412,7 @@ class SsfReceiver private constructor(
     }
 
     /**
-     * The Ed25519 key named [kid], from the cached JWKS; on a miss, ONE forced
+     * The key of [alg] named [kid], from the cached JWKS; on a miss, ONE forced
      * refetch — no more often than once a minute (§32.7 step 4).
      *
      * The cache lives [JWKS_CACHE_LIFETIME], as §10's JWKS cache does
@@ -413,41 +427,56 @@ class SsfReceiver private constructor(
      * A fetch failure is a [NetworkError], never `null`: an unreachable JWKS is
      * not a verdict on the SET.
      */
-    private suspend fun keyFor(kid: String): OctetKeyPair? = keyLock.withLock {
-        val current = jwks?.takeIf { nanoTime() - jwksFetchedNanos < JWKS_CACHE_LIFETIME.toNanos() }
-        val cached = current ?: fill()
-        find(cached, kid)?.let { return@withLock it }
-        val now = nanoTime()
-        if (withinRefetchLimit(now)) return@withLock null
-        lastCountedFetchNanos = now
-        find(store(fetchJwks()), kid)
+    private suspend fun keyFor(kid: String, alg: JWSAlgorithm): JWK? {
+        keyLock.withLock { freshKeys()?.let { find(it, kid, alg) } }?.let { return it }
+        // An empty or expired cache is filled; a miss in a cached set is "the refetch" of step 4.
+        val filled = keyLock.withLock { if (freshKeys() == null) fetch(fill = true) else null }?.await()
+        filled?.let { find(it, kid, alg) }?.let { return it }
+        val refetched = keyLock.withLock { fetch(fill = false) }?.await() ?: keyLock.withLock { jwks }
+        return refetched?.let { find(it, kid, alg) }
     }
 
+    /** The cached set, while it is within its lifetime. Call with [keyLock] held. */
+    private fun freshKeys(): JWKSet? = jwks?.takeIf { nanoTime() - jwksFetchedNanos < JWKS_CACHE_LIFETIME.toNanos() }
+
     /**
-     * Fills an empty or expired cache (CONTRACT.md §34.2 P6, contract 1.60).
+     * The one JWKS fetch in flight, starting it when there is none. Call with [keyLock] held.
      *
-     * A fill is not "the refetch" of step 4: one that **succeeds** is not
-     * counted, so an unknown `kid` right after it is refetched once. One that
-     * **fails** is counted, so a JWKS outage is not one fetch per SET: within
-     * the minute after it the next SET makes no fetch and is left unjudged — a
-     * [NetworkError], not a verdict.
+     * The fetch belongs to the receiver, not to the caller that started it: cancelling that caller
+     * stops neither the fetch nor the waiting of others, and counts as nothing (§32.7).
+     *
+     * A fill is not "the refetch" of step 4: one that **succeeds** is not counted, so an unknown
+     * `kid` right after it is refetched once. A refetch, and a fill that **fails**, are counted
+     * (CONTRACT.md §34.2 P6): within the minute after it a refetch answers `null` (no such key),
+     * and an empty cache is not filled (a [NetworkError]: the SET is left unjudged).
      */
-    private suspend fun fill(): JWKSet {
+    private fun fetch(fill: Boolean): Deferred<JWKSet>? {
+        flight?.let { return it }
         val now = nanoTime()
         if (withinRefetchLimit(now)) {
+            if (!fill) return null
             throw NetworkError(
                 "ssf.jwks: the last JWKS fetch failed less than a minute ago and none is made " +
                     "within the minute (CONTRACT.md §32.7 step 4); this SET is left unjudged",
             )
         }
-        return try {
-            store(fetchJwks())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            lastCountedFetchNanos = now
-            throw e
-        }
+        if (!fill) lastCountedFetchNanos = now
+        return fetches.async {
+            try {
+                val fresh = fetchJwks()
+                keyLock.withLock {
+                    store(fresh)
+                    flight = null
+                }
+                fresh
+            } catch (e: Exception) {
+                keyLock.withLock {
+                    lastCountedFetchNanos = now
+                    flight = null
+                }
+                throw e
+            }
+        }.also { flight = it }
     }
 
     /** Whether a counted fetch (a refetch, or a failed fetch of any kind) was made under a minute ago. */
@@ -463,10 +492,8 @@ class SsfReceiver private constructor(
         return fresh
     }
 
-    private fun find(set: JWKSet, kid: String): OctetKeyPair? =
-        set.keys.asSequence()
-            .filterIsInstance<OctetKeyPair>()
-            .firstOrNull { it.keyID == kid && it.curve == Curve.Ed25519 }
+    private fun find(set: JWKSet, kid: String, alg: JWSAlgorithm): JWK? =
+        set.keys.firstOrNull { it.keyID == kid && Jwks.algorithmOf(it) == alg }
 
     private suspend fun fetchJwks(): JWKSet {
         val url = jwksUrl ?: resolveJwksUrl().also { jwksUrl = it }
@@ -560,14 +587,10 @@ class SsfReceiver private constructor(
         }
     }
 
-    private fun secureUrl(label: String, raw: String): HttpUrl {
-        val url = raw.toHttpUrlOrNull()
-            ?: throw ValidationError("ssf.receiver: $label is not an absolute http(s) URL (CONTRACT.md §32.7)")
-        if (url.scheme == "https" || isLoopback(url.host)) return url
-        throw ValidationError(
+    private fun secureUrl(label: String, raw: String): HttpUrl = UrlPolicy.parse(raw)
+        ?: throw ValidationError(
             "ssf.receiver: $label must be https (http is accepted only on a loopback host) (CONTRACT.md §32.7)",
         )
-    }
 
     companion object {
         /**
@@ -615,8 +638,5 @@ class SsfReceiver private constructor(
 
         private fun JsonObject.string(key: String): String? =
             (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-        private fun isLoopback(host: String): Boolean =
-            host.equals("localhost", ignoreCase = true) || host == "127.0.0.1" || host == "::1"
     }
 }

@@ -42,7 +42,7 @@ class DirectoryApi internal constructor(
     suspend fun get(): DirectoryConfig {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "directory.get")
         val path = "/api/v1/tenants/${tenantId}/directory"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "directory.get",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/directory",
@@ -82,7 +82,7 @@ class DirectoryApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "directory.set")
         val path = "/api/v1/tenants/${tenantId}/directory"
         val payload = ManagementSupport.encodeBody("directory.set", SetDirectoryConfig.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "directory.set",
             method = "PUT",
             pathTemplate = "/api/v1/tenants/{tenant_id}/directory",
@@ -117,7 +117,7 @@ class DirectoryApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "directory.update")
         val path = "/api/v1/tenants/${tenantId}/directory"
         val payload = ManagementSupport.encodeBody("directory.update", UpdateDirectoryConfig.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "directory.update",
             method = "PATCH",
             pathTemplate = "/api/v1/tenants/{tenant_id}/directory",
@@ -146,7 +146,7 @@ class DirectoryApi internal constructor(
     suspend fun delete() {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "directory.delete")
         val path = "/api/v1/tenants/${tenantId}/directory"
-        transport.send(
+        transport.under(tenantId).send(
             operation = "directory.delete",
             method = "DELETE",
             pathTemplate = "/api/v1/tenants/{tenant_id}/directory",
@@ -158,9 +158,9 @@ class DirectoryApi internal constructor(
      * The directory resolves the entry from the account's own username; the caller supplies only
      * the account. Marks the account, deletes its WebAuthn credentials and federation links,
      * revokes its `User`-type certificates and then all its sessions and OAuth2 refresh tokens
-     * (TOTP is kept): **the owner is signed out everywhere**. Idempotent: an account already
-     * linked to that entry gets `200` with `was_already_linked: true` and the revocations run
-     * again.
+     * (TOTP is kept; without it MFA is switched off, because no second factor is left): **the
+     * owner is signed out everywhere**. Idempotent: an account already linked to that entry gets
+     * `200` with `was_already_linked: true` and the revocations run again.
      *
      * Issues `POST /api/v1/tenants/{tenant_id}/directory/links`.
      *
@@ -180,7 +180,7 @@ class DirectoryApi internal constructor(
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "directory.link_account")
         val path = "/api/v1/tenants/${tenantId}/directory/links"
         val payload = ManagementSupport.encodeBody("directory.link_account", LinkDirectoryAccount.serializer(), body)
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "directory.link_account",
             method = "POST",
             pathTemplate = "/api/v1/tenants/{tenant_id}/directory/links",
@@ -197,7 +197,7 @@ class DirectoryApi internal constructor(
     suspend fun getSyncStatus(): DirectorySyncStatus {
         val tenantId = ManagementSupport.resolveTenant(transport, scope, "directory.get_sync_status")
         val path = "/api/v1/tenants/${tenantId}/directory/sync-status"
-        val node = transport.send(
+        val node = transport.under(tenantId).send(
             operation = "directory.get_sync_status",
             method = "GET",
             pathTemplate = "/api/v1/tenants/{tenant_id}/directory/sync-status",
