@@ -106,11 +106,14 @@ object DpopVerifier {
     class InMemoryJtiStore : JtiStore {
         private val seen = ConcurrentHashMap<String, Instant>()
 
+        /** When the next claim drops what has expired: a scan per claim would grow with the load. */
+        @Volatile private var nextSweep = Instant.MIN
+
         override fun claim(jti: String, expiresAt: Instant): Boolean {
             val now = Instant.now()
-            // Prune inline. Entries only ever live for the freshness window,
-            // so this stays small without a background sweeper.
-            if (seen.size > 128) {
+            // Prune inline, at intervals. Only expired entries go; a live one is never evicted.
+            if (!now.isBefore(nextSweep)) {
+                nextSweep = now.plusSeconds(SWEEP_INTERVAL_SECONDS)
                 seen.entries.removeIf { !it.value.isAfter(now) }
             }
             // putIfAbsent is the atomic half that matters: two concurrent
@@ -119,6 +122,10 @@ object DpopVerifier {
             if (existing.isAfter(now)) return false
             // The recorded entry has expired; take it over.
             return seen.replace(jti, existing, expiresAt)
+        }
+
+        private companion object {
+            const val SWEEP_INTERVAL_SECONDS = 30L
         }
     }
 

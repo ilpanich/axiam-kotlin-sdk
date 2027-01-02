@@ -2,6 +2,8 @@ package io.axiam.sdk
 
 import io.axiam.sdk.errors.AuthError
 import io.axiam.sdk.errors.NetworkError
+import io.axiam.sdk.mcp.isMetadataDocumentRequest
+import io.axiam.sdk.mcp.mcpGuardChallenges
 import io.axiam.sdk.oidc.LoginClientCredentialsParams
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
@@ -82,5 +84,19 @@ class TransportPolicyTest {
                     assertThrows(AuthError::class.java) { runBlocking { client.oidcDiscover() } }
                 }
         }
+    }
+
+    @Test
+    fun `a metadata URL outside the well-known path exempts nothing`() {
+        fun challenges(url: String) =
+            mcpGuardChallenges(url, "https://mcp.example.test", "test")!!
+        val elsewhere = challenges("https://mcp.example.test/admin/users")
+        assertEquals(false, isMetadataDocumentRequest(elsewhere, "GET", "/admin/users"))
+        val prefixed = challenges("https://mcp.example.test/.well-known/oauth-protected-resourceful")
+        assertEquals(false, isMetadataDocumentRequest(prefixed, "GET", "/.well-known/oauth-protected-resourceful"))
+        val root = challenges("https://mcp.example.test/.well-known/oauth-protected-resource")
+        assertEquals(true, isMetadataDocumentRequest(root, "GET", "/.well-known/oauth-protected-resource"))
+        val below = challenges("https://mcp.example.test/.well-known/oauth-protected-resource/mcp")
+        assertEquals(true, isMetadataDocumentRequest(below, "GET", "/.well-known/oauth-protected-resource/mcp"))
     }
 }

@@ -416,7 +416,49 @@ data class IntrospectionResult(
     val exp: Long? = null,
     /** Issued-at time, epoch seconds. */
     val iat: Long? = null,
-)
+    /**
+     * Set when the token is sender-constrained (contract 1.77): §10.1 rule 9 applies to it. An empty
+     * confirmation is not `null`: such a token is not a bearer token.
+     */
+    val cnf: TokenConfirmation? = null,
+    /** Who the token is for; a resource server compares it with its own audience. */
+    val aud: String? = null,
+    /** The entries of a permission token (§20); an empty list is not `null`. */
+    val permissions: List<RptPermission>? = null,
+) {
+    /** The constructor of 1.9.0, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    constructor(
+        active: Boolean,
+        sub: String? = null,
+        clientId: String? = null,
+        scope: String? = null,
+        tokenType: String? = null,
+        exp: Long? = null,
+        iat: Long? = null,
+    ) : this(active, sub, clientId, scope, tokenType, exp, iat, null)
+
+    /** The `copy` of 1.9.0, for compiled callers. */
+    @Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        active: Boolean = this.active,
+        sub: String? = this.sub,
+        clientId: String? = this.clientId,
+        scope: String? = this.scope,
+        tokenType: String? = this.tokenType,
+        exp: Long? = this.exp,
+        iat: Long? = this.iat,
+    ): IntrospectionResult =
+        IntrospectionResult(active, sub, clientId, scope, tokenType, exp, iat, cnf, aud, permissions)
+}
+
+/**
+ * The `cnf` claim of a sender-constrained token (RFC 7800).
+ *
+ * @property x5tS256 `x5t#S256`, the thumbprint of the client certificate the token is bound to (RFC 8705)
+ * @property jkt the thumbprint of the DPoP key the token is bound to (RFC 9449)
+ */
+data class TokenConfirmation(val x5tS256: String? = null, val jkt: String? = null)
 
 /** Arguments to `ssoStart` (`POST /api/v1/auth/federation/oidc/start`). */
 data class SsoStartParams(

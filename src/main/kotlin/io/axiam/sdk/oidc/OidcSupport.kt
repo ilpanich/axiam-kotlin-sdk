@@ -821,6 +821,20 @@ internal class OidcSupport(
             tokenType = json.strOrNull("token_type"),
             exp = json.longOrNull("exp"),
             iat = json.longOrNull("iat"),
+            cnf = json["cnf"]?.takeUnless { it is JsonNull }?.let {
+                val members = it as? JsonObject ?: JsonObject(emptyMap())
+                TokenConfirmation(members.strOrNull("x5t#S256"), members.strOrNull("jkt"))
+            },
+            aud = json.strOrNull("aud"),
+            permissions = (json["permissions"] as? JsonArray)?.map { element ->
+                val entry = element.jsonObject
+                RptPermission(
+                    resourceId = entry.str("resource_id"),
+                    resourceScopes = (entry["resource_scopes"] as? JsonArray).orEmpty()
+                        .map { it.jsonPrimitive.content },
+                    exp = entry.long("exp"),
+                )
+            },
         )
     }
 

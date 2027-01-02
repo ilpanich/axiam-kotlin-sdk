@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The session (bearer token, cookies, CSRF token, tenant header) goes only to the base URL's origin:
   scheme, host and port. It was bound to the host name alone.
 - With `Builder.expectedIssuer`, a discovery document naming another `issuer` is refused.
+- `IntrospectionResult` carries `cnf`, `aud` and `permissions` (contract 1.77). Without `cnf` a
+  service deciding on introspection could not see that a token was sender-constrained.
+- A `resourceMetadataUrl` outside `/.well-known/oauth-protected-resource` no longer exempts its path
+  from authentication; it is still announced.
+- `InMemoryJtiStore` sweeps expired entries at intervals, not with a full scan on every claim.
 
 ## [1.9.0] - 2026-12-31
 

@@ -259,7 +259,8 @@ internal data class McpGuardChallenges(
     val resourceMetadataUrl: String,
     val noCredential: String,
     val invalidToken: String,
-    val metadataPath: String,
+    /** The path exempted from authentication, or `null` when the announced URL is not a well-known one. */
+    val metadataPath: String?,
 )
 
 /**
@@ -308,7 +309,10 @@ internal fun mcpGuardChallenges(
         resourceMetadataUrl = resourceMetadataUrl,
         noCredential = Mcp.bearerChallenge(resourceMetadataUrl),
         invalidToken = Mcp.bearerChallenge(resourceMetadataUrl, error = BearerChallengeError.INVALID_TOKEN),
-        metadataPath = parsed.path.ifEmpty { "/" },
+        // The guard is opened for a well-known path only; any other URL is announced and stays guarded.
+        metadataPath = parsed.path.takeIf {
+            it == Mcp.PROTECTED_RESOURCE_METADATA_PREFIX || it.startsWith("${Mcp.PROTECTED_RESOURCE_METADATA_PREFIX}/")
+        },
     )
 }
 

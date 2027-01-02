@@ -1,5 +1,8 @@
 package io.axiam.sdk
 
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
+import io.axiam.sdk.oidc.IntrospectParams
 import io.axiam.sdk.errors.AxiamException
 import io.axiam.sdk.internal.DpopVerifier
 import io.axiam.sdk.internal.JwksVerifier
@@ -451,6 +454,49 @@ class ConformanceVectorsTest {
                 }
                 val wrong = options.filterValues { runCatching { it() }.isSuccess != expected }.keys
                 assertEquals(emptySet<String>(), wrong, "$url (expected accept=$expected)")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ introspection (TA-54, CV-1)
+
+    @Test
+    fun `introspection`() {
+        each("introspection") { case ->
+            MockWebServer().use { server ->
+                server.start()
+                val base = server.url("").toString().trimEnd('/')
+                server.enqueue(TestSupport.json(200, discoveryDocument("https://iam.example.test", base)))
+                server.enqueue(TestSupport.json(200, case.getValue("body").toString()))
+                val result = AxiamClient.builder(base, TestSupport.TENANT_UUID.toString())
+                    .oidcClientId("portal").oidcClientSecret("secret").build()
+                    .use { runBlocking { it.introspect(IntrospectParams(Sensitive.of("token"))) } }
+                val present = case.getValue("present").jsonObject
+                val absent = case.getValue("absent").jsonArray.map { (it as JsonPrimitive).content }.toSet()
+                assertEquals(
+                    absent,
+                    listOfNotNull(
+                        "cnf".takeIf { result.cnf == null },
+                        "aud".takeIf { result.aud == null },
+                        "permissions".takeIf { result.permissions == null },
+                    ).toSet(),
+                )
+                present["aud"]?.let { assertEquals((it as JsonPrimitive).content, result.aud) }
+                present["cnf"]?.jsonObject?.let {
+                    assertEquals(it.textOrNull("x5t#S256"), result.cnf?.x5tS256)
+                    assertEquals(it.textOrNull("jkt"), result.cnf?.jkt)
+                }
+                present["permissions"]?.jsonArray?.let { entries ->
+                    assertEquals(entries.size, result.permissions?.size)
+                    entries.zip(result.permissions.orEmpty()).forEach { (wire, read) ->
+                        assertEquals(wire.jsonObject.text("resource_id"), read.resourceId)
+                        assertEquals(wire.jsonObject.text("exp"), read.exp.toString())
+                        assertEquals(
+                            wire.jsonObject.getValue("resource_scopes").jsonArray.map { (it as JsonPrimitive).content },
+                            read.resourceScopes,
+                        )
+                    }
+                }
             }
         }
     }
