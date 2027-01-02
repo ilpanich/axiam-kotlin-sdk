@@ -331,9 +331,7 @@ class AxiamClient private constructor(
                     // Read-only: SessionState.guardSessionCookies is the only writer (§9 rule 8).
                     .cookieJar(okhttp3.JavaNetCookieJar(readOnly(cookieManager)))
                     .sslSocketFactory(tls.sslContext.socketFactory, tls.trustManager)
-                    // §6 (contract 1.77): a base client's own verifier would replace the host name
-                    // check, and a redirect from https to http would leave the encrypted channel.
-                    .hostnameVerifier(OkHttpClient().hostnameVerifier)
+                    // §6 (contract 1.77): a redirect from https to http would leave the encrypted channel.
                     .followSslRedirects(false)
                     // §6.3: TLS 1.3 only, whatever the base client's specs said; a
                     // base that refused cleartext (loopback dev only) keeps refusing it.
@@ -3931,7 +3929,13 @@ class AxiamClient private constructor(
             clientKeyPem = Sensitive.of(keyPem)
         }
 
-        /** Adopt a base OkHttpClient's non-TLS/jar config; the SDK re-applies its own. */
+        /**
+         * Adopt a base OkHttpClient's configuration. The SDK sets its own trust manager, TLS socket
+         * factory, connection specs (TLS 1.3) and cookie jar. The base client's **host name
+         * verifier**, interceptors, DNS and proxy stay: whoever supplies the client answers for host
+         * name verification and for what these do (CONTRACT.md §6). A verifier that accepts any name
+         * removes the check of the server's identity.
+         */
         fun httpClient(client: OkHttpClient) = apply { overrideHttpClient = client }
 
         fun connectTimeout(d: Duration) = apply { connectTimeout = d }

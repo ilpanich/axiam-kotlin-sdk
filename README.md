@@ -48,7 +48,7 @@ as `suspend` functions on the same `AxiamClient`.
 | Clause | In this SDK |
 | --- | --- |
 | `https` only (§6) | Every address a request is sent to — base URL, JWKS, revocation feed, SSF keys, and each endpoint a discovery document names — is `https`, or `http` on `localhost`, `127.0.0.0/8` or `[::1]`. There is no opt-out. A redirect from `https` to `http` is not followed. |
-| Custom CA and caller's client (§6) | `customCa` **adds** its certificates to the system roots. Of a client given to `httpClient(...)`, the SDK replaces the TLS socket factory, trust manager, host name verifier, connection specs (TLS 1.3) and cookie jar; interceptors, DNS and proxy stay the caller's, who answers for them. |
+| Custom CA and caller's client (§6) | `customCa` **adds** its certificates to the system roots. Of a client given to `httpClient(...)`, the SDK replaces the TLS socket factory, trust manager, connection specs (TLS 1.3) and cookie jar. The **host name verifier**, interceptors, DNS and proxy stay the caller's: whoever supplies that client answers for host name verification and for what these do. |
 | Session scope | The bearer token, cookies, CSRF token and tenant header go only to the base URL's origin (scheme, host and port). |
 | Algorithms (§10.1, §12.4, §21.7) | Tokens: `EdDSA` or `ES384`, bound to the key type. DPoP proofs: `PS256`, `ES256`, `ES384` or `EdDSA`. `RS256` proofs are refused. |
 | Limits of a check (§11.2 rule 15) | `batchCheck` **splits** a longer list into requests of at most 100, sent in order; if one fails, or answers with another number of results, the call fails. An `action` or `scope` over 256 bytes of UTF-8 is refused before a request. |

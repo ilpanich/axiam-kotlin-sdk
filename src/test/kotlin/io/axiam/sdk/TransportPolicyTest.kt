@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.HostnameVerifier
 
 /** CONTRACT.md §6 (contract 1.77): what a request is sent to, and what goes with it. */
 class TransportPolicyTest {
@@ -28,15 +27,6 @@ class TransportPolicyTest {
             """"id_token_signing_alg_values_supported":[],"scopes_supported":[],""" +
             """"token_endpoint_auth_methods_supported":[],"claims_supported":[],"grant_types_supported":[]}""",
     )
-
-    @Test
-    fun `a base client's host name verifier is replaced`() {
-        val permissive = HostnameVerifier { _, _ -> true }
-        val base = okhttp3.OkHttpClient.Builder().hostnameVerifier(permissive).build()
-        AxiamClient.builder("https://iam.example.test", "acme").httpClient(base).build().use {
-            assertEquals(okhttp3.OkHttpClient().hostnameVerifier, it.okHttpClient().hostnameVerifier)
-        }
-    }
 
     @Test
     fun `another origin of the base host gets nothing of the session`() {

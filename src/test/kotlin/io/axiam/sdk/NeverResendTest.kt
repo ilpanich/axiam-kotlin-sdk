@@ -190,8 +190,8 @@ class NeverResendTest {
             // the client registration and the Protection API
             on("/oauth2/register/abc") { it.deleteClientRegistration(registration, secret) },
             on("/uma2/rreg/resource_set") { it.umaRegisterResource(secret, ResourceSet("r")) },
-            on("/uma2/rreg/resource_set/x") { it.umaUpdateResource(secret, "x", ResourceSet("r")) },
-            on("/uma2/rreg/resource_set/x") { it.umaDeleteResource(secret, "x") },
+            on("/uma2/rreg/resource_set/$ID") { it.umaUpdateResource(secret, ID, ResourceSet("r")) },
+            on("/uma2/rreg/resource_set/$ID") { it.umaDeleteResource(secret, ID) },
             on("/uma2/perm") { it.umaRequestTicket(secret, listOf(RequestedPermission(ID, listOf("read")))) },
             // account operations
             on("/auth/logout") { it.logout() },

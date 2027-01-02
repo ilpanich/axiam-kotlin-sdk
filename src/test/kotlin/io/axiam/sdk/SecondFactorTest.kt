@@ -118,4 +118,30 @@ class SecondFactorTest {
         assertFalse("654321" in totp.toString())
         assertThrows(ValidationError::class.java) { SecondFactorProof.webauthn(Sensitive.of("s"), "[1]") }
     }
+
+    @Test
+    fun `the link operations send the factor proof and the callback members`() {
+        MockWebServer().use { server ->
+            signedIn(server) { client ->
+                val id = UUID.randomUUID()
+                val secret = Sensitive.of("v")
+                val proof = LinkProof.password(secret)
+                val calls: List<suspend () -> Unit> = listOf(
+                    { client.startProviderLinkWithProof(id, "https://app.example.test/cb", proof, null, totp) },
+                    { client.unlinkProviderWithProof(id, proof, totp) },
+                    { client.linkProviderIdTokenWithProof("google", secret, secret, proof, "st", totp) },
+                    { client.acceptProviderLinkOffer(secret, proof, totp) },
+                    { client.completeProviderLink("st", secret, id, "https://idp.example.test") },
+                    { client.completeProviderLinkStepUp("st", secret, id, "https://idp.example.test") },
+                )
+                calls.forEachIndexed { index, call ->
+                    server.enqueue(TestSupport.json(400, "{}"))
+                    runCatching { call() }
+                    val sent = server.sent().json()
+                    val member = if (index < 4) "factor_proof" else "callback_config_id"
+                    assertEquals(true, member in sent, "call $index: ${sent.keys}")
+                }
+            }
+        }
+    }
 }

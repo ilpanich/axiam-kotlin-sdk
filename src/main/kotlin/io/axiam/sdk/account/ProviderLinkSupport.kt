@@ -86,6 +86,7 @@ internal class ProviderLinkSupport(
                 put("redirect_uri", JsonPrimitive(redirectUri))
                 plusAssign(proof.member())
                 invitationToken?.let { put("invitation_token", JsonPrimitive(it.expose())) }
+                factorProof?.member()?.let { plusAssign(it) }
             },
         )
         return started(op, post(op, "$LINKS_PATH/start", body))
