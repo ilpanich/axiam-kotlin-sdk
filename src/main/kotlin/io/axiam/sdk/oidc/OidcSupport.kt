@@ -666,6 +666,7 @@ internal class OidcSupport(
      *   was configured — this grant cannot be performed by a public client.
      */
     suspend fun loginClientCredentials(params: LoginClientCredentialsParams): OidcTokenSet {
+        ensureOpen()
         val configuration = params.configuration ?: oidcDiscover()
         val clientId = requireClientId()
         val secret = requireClientSecret("loginClientCredentials")
@@ -710,6 +711,7 @@ internal class OidcSupport(
      *    [loginClientCredentials] and [deviceLogin] in this SDK).
      */
     suspend fun loginWithProviderIdToken(params: ProviderIdTokenLoginParams): OidcTokenSet {
+        ensureOpen()
         // §37.2 rule 4, in this order, all before any wire call: client id, the three
         // inputs, the tenant. Messages name the argument and never quote it.
         val clientId = requireClientId()
@@ -966,6 +968,7 @@ internal class OidcSupport(
      * federation path.
      */
     suspend fun ssoComplete(params: SsoCompleteParams): SsoCompleteResult {
+        ensureOpen()
         val body = buildJsonObject {
             put("state", params.state)
             put("code", params.code)
@@ -1145,6 +1148,7 @@ internal class OidcSupport(
         body: JsonObject,
         operation: String,
     ): SsoCompleteResult {
+        ensureOpen()
         // The response replaces the session only once it has been read in full (§9 rule 8).
         val signIn = session.beginSignIn()
         val response = postJsonAbsolute(baseUrl + path, body, signIn)
@@ -1357,8 +1361,10 @@ internal class OidcSupport(
      * cancels the login promptly rather than after the current interval.
      */
     suspend fun deviceLogin(params: DeviceLoginParams): OidcTokenSet {
+        ensureOpen()
         val askedUnder = session.sessionGeneration()
         val configuration = params.configuration ?: oidcDiscover()
+        requirePollSession(askedUnder)
         val authorization = deviceAuthorize(
             DeviceAuthorizeParams(
                 scope = params.scope,

@@ -31,8 +31,8 @@ Source: [ilpanich/axiam-kotlin-sdk](https://github.com/ilpanich/axiam-kotlin-sdk
 
 ## Contract conformance
 
-This SDK conforms to **contract 1.77** (§34.21, see [below](#contract-177-1100-security-round) for the one
-clause of §9 not yet implemented): the management surface is 218 operations in 30 namespaces. The
+This SDK conforms to **contract 1.77** (§34.21, see
+[below](#contract-177-1100-security-round)): the management surface is 218 operations in 30 namespaces. The
 operations of contract 1.76 need AXIAM 1.9.0 or later. Against AXIAM 1.9.0,
 `serviceAccounts.rotateSecret` also ends the `authenticateDevice()` token of that account, so the
 SDK drops it. It covers CONTRACT.md §1–§7 including §6.2 and §6.3 (§1.1's `getUserInfo` and §1.1.1's
@@ -58,7 +58,7 @@ as `suspend` functions on the same `AxiamClient`.
 | Second factor (§5.2 rule 4) | `SecondFactorRequired`, `SecondFactorProof`, `webauthnStepUpStart`. An account whose password a directory holds sends that password for every factor, the first included. |
 | Mailed links (§25.4) | The token of a mailed link is in the URL **fragment** (`#token=…`); an application with its own page reads it there, and falls back to the query for an older server. The SDK has no link parser. |
 | Reactor `grantee_kind` (§22.5) | Contract 1.77 adds kinds. A handler refuses a value it does not know. |
-| Sign-in overlap (§9 rule 9, tests 24 and 25) | Not part of this change. |
+| Sign-in overlap (§9 rule 9) | `logout()` ends the session that is current when it is called, also while a refresh of an earlier one is in flight. Once a logout, a `close()` or a later sign-in has overtaken a sign-in of several requests, it sends nothing more and its caller gets `AuthError`. |
 
 `privacy().downloadExport(token)` and `tenants().exportAudit(tenantId)` return the export as `ByteArray`,
 exactly as received, held in memory (request a very large audit trail directly). It holds personal

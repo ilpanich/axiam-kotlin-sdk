@@ -318,7 +318,8 @@ class SessionState(
             refreshCookies = jar.loadForRequest((baseUrl + REFRESH_PATH).toHttpUrl()),
             tenantId = claims?.tenantId,
             orgId = claims?.let { resolveOrgId(it) }?.toString(),
-            inFlight = inFlight?.answer,
+            // §9 rule 9: an earlier session's refresh has no part in ending this one
+            inFlight = inFlight?.takeIf { it.generation == generation }?.answer,
         )
         inFlight = null
         signOut()
@@ -340,7 +341,7 @@ class SessionState(
     /**
      * The network interceptor behind CONTRACT.md §9 rule 8, and the only writer of the jar (the
      * client's cookie handler is read-only). It runs below OkHttp's cookie handling: a request that
-     * belongs to a replaced session is not sent, and a response's cookies and CSRF token are
+     * belongs to a replaced session or an overtaken sign-in is not sent, and a response's cookies and CSRF token are
      * stored only while the session that asked is still the current one. A sign-in's are held for
      * [adopt].
      */
@@ -351,7 +352,7 @@ class SessionState(
         val signIn = request.tag(SignIn::class.java)
         val sent = request.tag(SessionTag::class.java)
         if (signIn != null) {
-            requireNotEnded(signIn)
+            requireNotOvertaken(signIn)
         } else if (attempt == null && sent != null && sent.required) {
             requireSameSession(sent.generation)
         }

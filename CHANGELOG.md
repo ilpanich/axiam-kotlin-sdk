@@ -56,7 +56,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `batchCheck` splits a longer list into requests of at most 100 and fails when a request fails or
   answers with another number of results; an `action` or `scope` over 256 bytes is refused.
 - `umaReadResource`, `umaUpdateResource` and `umaDeleteResource` refuse an id that is not a UUID.
-- Conformance statement: contract 1.77, except §9 rule 9 tests 24 and 25.
+- `logout()` ends the session that is current when it is called. While a refresh of an earlier session
+  was still in flight, it waited for that refresh and logged out with its result: the earlier session
+  ended, and the current one stayed live at the server (contract 1.77, §9 rule 9).
+- After a newer sign-in, an overtaken `loginOpaque` sends neither `login/finish` nor the password of
+  its fallback; before, only a `logout()` or `close()` stopped them. `deviceLogin` overtaken during
+  discovery no longer starts the grant.
+- `ssoComplete`, `ssoCompleteOauth2`, `ssoCompleteHandoff`, `loginClientCredentials`,
+  `loginWithProviderIdToken` and `deviceLogin` on a closed client throw `NetworkError` and send nothing;
+  the three `ssoComplete*` calls signed it in again.
+- Conformance statement: contract 1.77.
 
 ## [1.9.0] - 2026-12-31
 
