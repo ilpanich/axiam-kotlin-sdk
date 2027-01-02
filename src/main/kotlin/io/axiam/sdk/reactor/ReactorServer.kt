@@ -3,8 +3,13 @@ package io.axiam.sdk.reactor
 import io.axiam.sdk.Sensitive
 import io.axiam.sdk.telemetry.TelemetryEvent
 import io.axiam.sdk.telemetry.TelemetryHook
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import java.time.Clock
 import java.time.Instant
@@ -159,12 +164,12 @@ public class ReactorServeOptions(
  *
  * Start one with [reactorServe]. Per delivery it:
  *
- * 1. rejects `key_version < 2` — before the signature is even computed;
- * 2. verifies the HMAC over the canonical bytes (§22.2: `hmac_signature` present
- *    and `null`);
- * 3. checks `issued_at` against the freshness window, in both directions;
- * 4. checks `nonce` against a seen-set;
- * 5. *then* decodes the payload and calls the handler;
+ * 1. refuses a body over 1 MiB or nested more than 128 levels;
+ * 2. verifies the HMAC over the received bytes (§22.2: the value of the trailing
+ *    `hmac_signature` read as `null`);
+ * 3. decodes the body once, and checks `key_version`, `tenant_id`, `issued_at`
+ *    against the freshness window in both directions, and `nonce` against a seen-set;
+ * 5. *then* calls the handler, waiting no longer than the event's `timeout_ms`;
  * 6. signs the reply with the same tenant subkey and publishes it to the
  *    delivery's `reply_to` queue, echoing `correlation_id` both as an AMQP
  *    property and — the one the server authenticates — inside the signed body.
@@ -203,6 +208,7 @@ public class ReactorServer private constructor(private val options: ReactorServe
     private val signingKey: ByteArray = options.signingKey.expose()
     private val nonceStore = ReactorNonceStore(options.freshnessSkew * 2)
     private val inFlight = AtomicInteger()
+    private val handlers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val drainLock = Object()
 
     @Volatile
@@ -255,6 +261,8 @@ public class ReactorServer private constructor(private val options: ReactorServe
                 (drainLock as java.lang.Object).wait(20)
             }
         }
+        // What is still running now is past the grace period, or past its own window.
+        handlers.cancel()
     }
 
     /**
@@ -266,7 +274,23 @@ public class ReactorServer private constructor(private val options: ReactorServe
     internal fun onDelivery(delivery: ReactorDelivery) {
         inFlight.incrementAndGet()
         try {
-            handle(delivery)
+            // Every delivery is settled, whatever it holds (§22.3): nothing thrown while it is
+            // served, an Error included, reaches the consumer loop.
+            val settlement = try {
+                handle(delivery)
+            } catch (e: Throwable) {
+                warn("axiam_sdk_reactor: a delivery failed (${e.javaClass.simpleName}); publishing NO reply")
+                Settlement.DROP
+            }
+            try {
+                when (settlement) {
+                    Settlement.ACK -> options.transport.ack(delivery.deliveryTag)
+                    Settlement.DROP -> options.transport.nack(delivery.deliveryTag, requeue = false)
+                    Settlement.REQUEUE -> options.transport.nack(delivery.deliveryTag, requeue = true)
+                }
+            } catch (e: Exception) {
+                warn("axiam_sdk_reactor: settling a delivery failed (${e.javaClass.simpleName})")
+            }
         } finally {
             inFlight.decrementAndGet()
             synchronized(drainLock) {
@@ -276,79 +300,91 @@ public class ReactorServer private constructor(private val options: ReactorServe
         }
     }
 
-    private fun handle(delivery: ReactorDelivery) {
-        val transport = options.transport
+    /** How a delivery is settled. */
+    private enum class Settlement { ACK, DROP, REQUEUE }
+
+    private fun warn(message: String) {
+        // The caller's sink must not keep a delivery from being settled.
+        runCatching { options.log.warn(message) }
+    }
+
+    /**
+     * Runs [call] and waits for it no longer than [limitMillis] (§22.10 rule 6). It runs in a
+     * coroutine of its own, so that a handler that blocks its thread is left behind too; its late
+     * result is discarded. Returns `null` when the limit passed.
+     */
+    private fun <T> bounded(limitMillis: Long, cancelLate: Boolean, call: suspend () -> T): Result<T>? {
+        val running = handlers.async { runCatching { call() } }
+        val result = runBlocking { withTimeoutOrNull(limitMillis) { running.await() } }
+        if (result == null && cancelLate) running.cancel()
+        return result
+    }
+
+    private fun handle(delivery: ReactorDelivery): Settlement {
         if (closed) {
             // Cancelled, but the broker had already pushed this one. Requeue it:
             // the next runtime to attach is entitled to it, and answering after
             // shutdown began would be a reply nobody is waiting on.
-            transport.nack(delivery.deliveryTag, requeue = true)
-            return
+            return Settlement.REQUEUE
         }
 
         val received = options.clock.instant()
-        val event = verifyAndDecode(delivery, received)
-        if (event == null) {
-            // Every rejection path has already reported. Nack without requeue: a
-            // body that failed §8 v2 will fail it again on redelivery, and its
-            // window is closing either way.
-            transport.nack(delivery.deliveryTag, requeue = false)
-            return
-        }
+        // Every rejection path has already reported. No requeue: a body that failed §8 v2 will
+        // fail it again on redelivery, and its window is closing either way.
+        val event = verifyAndDecode(delivery, received) ?: return Settlement.DROP
 
         emit(TelemetryEvent.RequestStart(TELEMETRY_OPERATION, TELEMETRY_METHOD, event.event, 1))
         val started = options.clock.instant()
+        val limit = event.timeoutMs.toLong()
 
         val listener = options.listener
         if (listener != null) {
             // §22.5: a listener never publishes a reply, and the server never
-            // reads one. Observe and ack.
-            val observed = runCatching { runBlocking { listener.observe(event) } }
-            if (observed.isFailure) {
+            // reads one. Observe and ack. A listener that is late is left to finish.
+            val observed = bounded(limit, cancelLate = false) { listener.observe(event) }
+            if (observed?.isFailure == true) {
                 reportHandlerFailure(event, observed.exceptionOrNull())
                 emitEnd(event, started, TelemetryEvent.Outcome.FAILURE)
-                transport.nack(delivery.deliveryTag, requeue = false)
-                return
+                return Settlement.DROP
             }
-            emitEnd(event, started, TelemetryEvent.Outcome.SUCCESS)
-            transport.ack(delivery.deliveryTag)
-            return
+            emitEnd(
+                event, started,
+                if (observed == null) TelemetryEvent.Outcome.FAILURE else TelemetryEvent.Outcome.SUCCESS,
+            )
+            return Settlement.ACK
         }
 
-        val decided = runCatching { runBlocking { requireNotNull(options.handler).handle(event) } }
-        val decision = decided.getOrNull()
-        if (decision == null) {
+        val decided = bounded(limit, cancelLate = true) { requireNotNull(options.handler).handle(event) }
+        if (decided != null && decided.isFailure) {
             // §22.10 rule 2: no reply. The operator's failure_policy decides what
             // a crashed handler costs — an SDK that answers `allow` here has
             // overridden a fail_closed setting from inside the library.
             reportHandlerFailure(event, decided.exceptionOrNull())
             emitEnd(event, started, TelemetryEvent.Outcome.FAILURE)
-            transport.nack(delivery.deliveryTag, requeue = false)
-            return
+            return Settlement.DROP
         }
+        val decision = decided?.getOrNull()
 
-        // §22.3 / §22.10 rule 4: a late reply is discarded, and the CPU spent
+        // §22.3 / §22.10 rules 4 and 6: a late reply is discarded, and the CPU spent
         // producing it was spent for nothing. Abandon rather than answer into a
         // closed window.
-        if (!options.clock.instant().isBefore(event.deadline)) {
-            options.log.warn(
-                "axiam_sdk_reactor: handler finished after the ${event.timeoutMs} ms window closed " +
+        if (decision == null || !options.clock.instant().isBefore(event.deadline)) {
+            warn(
+                "axiam_sdk_reactor: handler did not finish within the ${event.timeoutMs} ms window " +
                     "for event=${event.event} correlation=${event.correlationId}; abandoning the reply",
             )
             emitEnd(event, started, TelemetryEvent.Outcome.FAILURE)
-            transport.ack(delivery.deliveryTag)
-            return
+            return Settlement.ACK
         }
 
         val replyTo = delivery.replyTo
         if (replyTo.isNullOrBlank()) {
-            options.log.warn(
+            warn(
                 "axiam_sdk_reactor: delivery for event=${event.event} correlation=${event.correlationId} " +
                     "carried no reply_to; publishing NO reply",
             )
             emitEnd(event, started, TelemetryEvent.Outcome.FAILURE)
-            transport.ack(delivery.deliveryTag)
-            return
+            return Settlement.ACK
         }
 
         val reply = ReactorProtocol.signedReply(
@@ -360,9 +396,9 @@ public class ReactorServer private constructor(private val options: ReactorServe
             nonce = UUID.randomUUID(),
             issuedAt = options.clock.instant(),
         )
-        transport.publishReply(replyTo, event.correlationId.toString(), reply)
+        options.transport.publishReply(replyTo, event.correlationId.toString(), reply)
         emitEnd(event, started, TelemetryEvent.Outcome.SUCCESS)
-        transport.ack(delivery.deliveryTag)
+        return Settlement.ACK
     }
 
     /**
@@ -371,22 +407,26 @@ public class ReactorServer private constructor(private val options: ReactorServe
      */
     private fun verifyAndDecode(delivery: ReactorDelivery, now: Instant): ReactorEvent? {
         val body = delivery.body
-        val root: JsonObject = try {
-            Json.parseToJsonElement(body.decodeToString()) as? JsonObject
-                ?: return reject(delivery, "body is not a JSON object")
-        } catch (_: Exception) {
-            return reject(delivery, "body is not valid JSON")
+        // Size, depth and MAC over the received bytes, before anything is decoded.
+        if (!ReactorProtocol.verifyEvent(signingKey, body)) {
+            // §8.4: the fact of failure and the routing context, never the
+            // received or expected MAC and never the key.
+            return reject(delivery, "signature missing or invalid, or the body is over a limit")
         }
+        val root: JsonObject = ReactorProtocol.decodeEvent(body)
+            ?: return reject(delivery, "body is not one JSON object with distinct names")
 
         val keyVersion = ReactorProtocol.intField(root, "key_version")
         if (keyVersion == null || keyVersion < ReactorProtocol.MIN_ACCEPTED_KEY_VERSION) {
             return reject(delivery, "key_version below the accepted floor")
         }
 
-        if (!ReactorProtocol.verifyEvent(signingKey, body)) {
-            // §8.4: the fact of failure and the routing context, never the
-            // received or expected MAC and never the key.
-            return reject(delivery, "signature missing or invalid")
+        val tenantId = ReactorProtocol.parseUuid(ReactorProtocol.stringField(root, "tenant_id"))
+            ?: return reject(delivery, "tenant_id missing or malformed")
+        if (tenantId != options.tenantId) {
+            // Cannot happen through a correctly declared queue, and is exactly
+            // the thing worth refusing anyway if it ever does.
+            return reject(delivery, "event names a different tenant")
         }
 
         val issuedAtText = ReactorProtocol.stringField(root, "issued_at")
@@ -404,14 +444,6 @@ public class ReactorServer private constructor(private val options: ReactorServe
             ?: return reject(delivery, "nonce missing or malformed")
         if (!nonceStore.observe(nonce.toString(), now)) {
             return reject(delivery, "nonce replay")
-        }
-
-        val tenantId = ReactorProtocol.parseUuid(ReactorProtocol.stringField(root, "tenant_id"))
-            ?: return reject(delivery, "tenant_id missing or malformed")
-        if (tenantId != options.tenantId) {
-            // Cannot happen through a correctly declared queue, and is exactly
-            // the thing worth refusing anyway if it ever does.
-            return reject(delivery, "event names a different tenant")
         }
 
         val correlationId = ReactorProtocol.parseUuid(ReactorProtocol.stringField(root, "correlation_id"))

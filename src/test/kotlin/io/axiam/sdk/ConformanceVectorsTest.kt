@@ -3,6 +3,13 @@ package io.axiam.sdk
 import io.axiam.sdk.management.ApplyReport
 import io.axiam.sdk.management.ManagementManifest
 import io.axiam.sdk.management.ManagementPlan
+import io.axiam.sdk.reactor.ReactorDecision
+import io.axiam.sdk.reactor.ReactorDelivery
+import io.axiam.sdk.reactor.ReactorHandler
+import io.axiam.sdk.reactor.ReactorProtocol
+import io.axiam.sdk.reactor.ReactorServeOptions
+import io.axiam.sdk.reactor.ReactorTransport
+import io.axiam.sdk.reactor.reactorServe
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -17,6 +24,12 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * `sdks/conformance-vectors.json` (contract 1.77), vendored byte for byte: every case of every
@@ -190,6 +203,78 @@ class ConformanceVectorsTest {
             server.shutdown()
         }
     }
+
+    // ------------------------------------------------------------------ reactor_events (TA-42)
+
+    @Test
+    fun `reactor_events`() {
+        val shared = group("reactor_events")
+        val tenant = UUID.fromString(shared.text("tenant_id"))
+        val subkey = ReactorProtocol.deriveTenantKey(hex(shared.text("master_key_hex")), tenant)
+        assertEquals(shared.text("subkey_hex"), subkey.joinToString("") { "%02x".format(it) })
+        val handled = AtomicInteger()
+        var deliver: (ReactorDelivery) -> Unit = {}
+        val replies = mutableListOf<ByteArray>()
+        val settled = mutableListOf<String>()
+        val transport = object : ReactorTransport {
+            override fun consume(queue: String, onDelivery: (ReactorDelivery) -> Unit): String {
+                deliver = onDelivery
+                return "tag"
+            }
+            override fun publishReply(replyTo: String, correlationId: String, body: ByteArray) {
+                replies += body
+            }
+            override fun ack(deliveryTag: Long) {
+                settled += "ack"
+            }
+            override fun nack(deliveryTag: Long, requeue: Boolean) {
+                settled += "nack requeue=$requeue"
+            }
+            override fun cancel(consumerTag: String) = Unit
+        }
+        reactorServe(
+            ReactorServeOptions(
+                transport = transport,
+                tenantId = tenant,
+                signingKey = Sensitive.of(subkey),
+                handler = ReactorHandler {
+                    handled.incrementAndGet()
+                    ReactorDecision.allow()
+                },
+                reactorId = UUID.randomUUID(),
+                clock = Clock.fixed(Instant.ofEpochSecond(shared.text("now").toLong()), ZoneOffset.UTC),
+            ),
+        ).use {
+            var tag = 0L
+            each("reactor_events") { case ->
+                val body = java.io.ByteArrayOutputStream()
+                case.getValue("body_parts").arr().map { it.obj() }.forEach { part ->
+                    val bytes = Base64.getDecoder().decode(part.text("b64"))
+                    repeat(part.textOrNull("repeat")?.toInt() ?: 1) { body.write(bytes) }
+                }
+                handled.set(0)
+                replies.clear()
+                settled.clear()
+                deliver(ReactorDelivery(++tag, "key", "reply-queue", body.toByteArray()))
+                when (val expect = case.text("expect")) {
+                    "handle" -> {
+                        assertEquals(1, handled.get(), "handler calls")
+                        assertEquals(1, replies.size, "replies")
+                        assertEquals(listOf("ack"), settled)
+                    }
+                    "refuse" -> {
+                        assertEquals(0, handled.get(), "handler calls")
+                        assertEquals(0, replies.size, "replies")
+                        assertEquals(listOf("nack requeue=false"), settled)
+                    }
+                    else -> error("unknown expect: $expect")
+                }
+            }
+        }
+    }
+
+    private fun hex(value: String): ByteArray =
+        ByteArray(value.length / 2) { value.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
     /** A grant body with its scopes as a set, an omitted list empty and an omitted effect `allow`. */
     private fun grantBody(body: JsonObject): Triple<String, String, Set<String>> = Triple(

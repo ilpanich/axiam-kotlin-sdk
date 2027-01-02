@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (revoke, then grant). Before, a stated `deny` on a grant the role held as `allow` was reported as
   `NO_CHANGE` and never applied. If the grant is refused after the revoke, the outcome says that the
   role holds neither (`roleHoldsNeither`).
+- The reactor runtime checks an event over the received bytes, refuses a body over 1 MiB or nested
+  more than 128 levels before anything is parsed, settles every delivery whatever it holds (a deeply
+  nested body used to throw `StackOverflowError` into the consumer), and stops waiting for a handler
+  after the event's `timeout_ms`. `ReactorProtocol.canonicalEventBytes` now returns the received bytes
+  with the signature value replaced by `null`, and throws on a body that does not end in one; ids in
+  an event are accepted in the `8-4-4-4-12` form only.
 
 ## [1.9.0] - 2026-12-31
 
