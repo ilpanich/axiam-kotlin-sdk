@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the event's `timeout_ms`. `ReactorProtocol.canonicalEventBytes` now returns the received bytes
   with the signature value replaced by `null`, and throws on a body that does not end in one; ids in
   an event are accepted in the `8-4-4-4-12` form only.
+- `ES384` (P-384) is accepted beside `EdDSA` for access tokens, ID tokens, logout tokens and security
+  event tokens, each algorithm bound to its key type (contract 1.77). DPoP proofs are accepted with
+  `PS256`, `ES256`, `ES384` or `EdDSA`, the header naming the algorithm of the embedded key: an `RS256`
+  proof, which was accepted before, and a `jti` of more than 256 bytes are now refused.
 
 ## [1.9.0] - 2026-12-31
 

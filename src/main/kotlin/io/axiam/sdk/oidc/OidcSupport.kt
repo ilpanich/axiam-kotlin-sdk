@@ -102,6 +102,7 @@ internal class OidcSupport(
     private val presentsClientCertificate: Boolean = false,
     /** The client's TLS for the JWKS fetch (§6 `customCa`; the §6.1 identity only to the base URL's origin). */
     private val jwksTls: io.axiam.sdk.internal.JwksTls = io.axiam.sdk.internal.JwksTls(null, null),
+    private val epochSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
     /**
      * CONTRACT.md §5.2 rule 1 (contract 1.51) — invoked exactly once after
      * every SSO/federation completion that establishes a NEW session
@@ -2027,7 +2028,7 @@ internal class OidcSupport(
      * Every check exists because skipping it has a name:
      *
      * 1. **Signature**, through the same §12.4 JWKS verifier the ID-token path
-     *    uses — no second key-fetching path — which already pins EdDSA and
+     *    uses — no second key-fetching path — which already pins EdDSA and ES384 and
      *    requires a `kid`, so rotation cannot be defeated by omitting it.
      * 2. **`iss`/`aud`**: a token minted for another RP is not accepted here.
      * 3. **`events` carries the back-channel-logout key.** This is what
@@ -2097,7 +2098,7 @@ internal class OidcSupport(
             throw AuthError("logout token names neither sid nor sub, so it identifies no session")
         }
 
-        val nowSec = System.currentTimeMillis() / 1000L
+        val nowSec = epochSeconds()
         val skew = clockSkewSec?.toLong() ?: 0L
         val exp = claims.expirationTime?.time?.div(1000L)
         val iat = claims.issueTime?.time?.div(1000L)
@@ -2335,7 +2336,7 @@ internal class OidcSupport(
         val idClaims = if (!idToken.isNullOrEmpty()) {
             val verifier = verifierFor(configuration.jwks_uri)
             val claims = withContext(Dispatchers.IO) { verifier.verifyForIdToken(idToken) }
-            OidcIdToken.checkClaims(claims, expectations)
+            OidcIdToken.checkClaims(claims, expectations, epochSeconds())
         } else {
             null
         }
@@ -2374,7 +2375,7 @@ internal class OidcSupport(
      * first fixed in the PHP SDK): the discovery document is itself fetched
      * from [baseUrl], but its `jwks_uri` field is otherwise unconstrained
      * server-provided data. Following it blindly would let a compromised or
-     * misconfigured discovery response point EdDSA key resolution at a host
+     * misconfigured discovery response point key resolution at a host
      * of the attacker's choosing — substituting their own signing keys — or
      * coerce this client into fetching an arbitrary URL.
      *

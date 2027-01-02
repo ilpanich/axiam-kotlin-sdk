@@ -56,7 +56,7 @@ enum class SetFailureReason(val code: String) {
     /** Step 2: `typ` absent, or not `secevent+jwt` / `application/secevent+jwt`. */
     INVALID_TYPE("invalid_type"),
 
-    /** Steps 3–5: `alg` not `EdDSA`, no key for the `kid`, or a signature that does not verify. */
+    /** Steps 3–5: `alg` not `EdDSA` or `ES384`, no key for the `kid`, or a signature that does not verify. */
     INVALID_KEY("invalid_key"),
 
     /** Step 6: `iss` is not the configured issuer. */

@@ -2,10 +2,9 @@ package io.axiam.sdk.ssf
 
 import io.axiam.sdk.internal.readText
 import com.nimbusds.jose.JWSObject
-import com.nimbusds.jose.crypto.Ed25519Verifier
-import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.jwk.JWKSet
-import com.nimbusds.jose.jwk.OctetKeyPair
+import com.nimbusds.jose.jwk.JWK
 import io.axiam.sdk.internal.TimeClaims
 import io.axiam.sdk.AxiamClient
 import io.axiam.sdk.errors.AuthError
@@ -144,10 +143,10 @@ class SsfReceiver private constructor(
      *  1. three base64url parts, a JSON-object header and payload [`malformed`];
      *  2. `typ` `secevent+jwt` or `application/secevent+jwt`, any case
      *     [`invalid_type`];
-     *  3. `alg` exactly `EdDSA` [`invalid_key`];
+     *  3. `alg` exactly `EdDSA` or `ES384` [`invalid_key`];
      *  4. the `kid` in the configured JWKS (cached for [JWKS_CACHE_LIFETIME])
      *     — on a miss, ONE refetch, at most once a minute [`invalid_key`];
-     *  5. the Ed25519 signature [`invalid_key`];
+     *  5. the signature, under a key of the type `alg` is bound to [`invalid_key`];
      *  6. `iss` equal to the configured issuer [`invalid_issuer`];
      *  7. `aud` equal to, or an array containing, the audience [`invalid_audience`];
      *  8. no `exp`, no `sub`; a non-empty `jti`, an object `sub_id`; `events`
@@ -308,15 +307,16 @@ class SsfReceiver private constructor(
             throw refuse(SetFailureReason.INVALID_TYPE, "typ is not secevent+jwt")
         }
         // 3.
-        if (header.string("alg") != "EdDSA") {
-            throw refuse(SetFailureReason.INVALID_KEY, "alg is not EdDSA")
+        val alg = header.string("alg")?.let { JWSAlgorithm.parse(it) }
+        if (!Jwks.isSupported(alg)) {
+            throw refuse(SetFailureReason.INVALID_KEY, "alg is not EdDSA or ES384")
         }
         // 4.
         val kid = header.string("kid") ?: throw refuse(SetFailureReason.INVALID_KEY, "no kid")
-        val key = keyFor(kid) ?: throw refuse(SetFailureReason.INVALID_KEY, "no key for the kid in the JWKS")
+        val key = keyFor(kid, alg!!) ?: throw refuse(SetFailureReason.INVALID_KEY, "no key for the kid in the JWKS")
         // 5.
         val verified = try {
-            JWSObject.parse(set).verify(Ed25519Verifier(key.toPublicJWK()))
+            Jwks.verifies(JWSObject.parse(set), key)
         } catch (_: Exception) {
             false
         }
@@ -398,7 +398,7 @@ class SsfReceiver private constructor(
     }
 
     /**
-     * The Ed25519 key named [kid], from the cached JWKS; on a miss, ONE forced
+     * The key of [alg] named [kid], from the cached JWKS; on a miss, ONE forced
      * refetch — no more often than once a minute (§32.7 step 4).
      *
      * The cache lives [JWKS_CACHE_LIFETIME], as §10's JWKS cache does
@@ -413,14 +413,14 @@ class SsfReceiver private constructor(
      * A fetch failure is a [NetworkError], never `null`: an unreachable JWKS is
      * not a verdict on the SET.
      */
-    private suspend fun keyFor(kid: String): OctetKeyPair? = keyLock.withLock {
+    private suspend fun keyFor(kid: String, alg: JWSAlgorithm): JWK? = keyLock.withLock {
         val current = jwks?.takeIf { nanoTime() - jwksFetchedNanos < JWKS_CACHE_LIFETIME.toNanos() }
         val cached = current ?: fill()
-        find(cached, kid)?.let { return@withLock it }
+        find(cached, kid, alg)?.let { return@withLock it }
         val now = nanoTime()
         if (withinRefetchLimit(now)) return@withLock null
         lastCountedFetchNanos = now
-        find(store(fetchJwks()), kid)
+        find(store(fetchJwks()), kid, alg)
     }
 
     /**
@@ -463,10 +463,8 @@ class SsfReceiver private constructor(
         return fresh
     }
 
-    private fun find(set: JWKSet, kid: String): OctetKeyPair? =
-        set.keys.asSequence()
-            .filterIsInstance<OctetKeyPair>()
-            .firstOrNull { it.keyID == kid && it.curve == Curve.Ed25519 }
+    private fun find(set: JWKSet, kid: String, alg: JWSAlgorithm): JWK? =
+        set.keys.firstOrNull { it.keyID == kid && Jwks.algorithmOf(it) == alg }
 
     private suspend fun fetchJwks(): JWKSet {
         val url = jwksUrl ?: resolveJwksUrl().also { jwksUrl = it }

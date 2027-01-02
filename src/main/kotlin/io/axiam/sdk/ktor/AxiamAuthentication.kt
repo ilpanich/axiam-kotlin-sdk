@@ -42,7 +42,7 @@ import java.util.UUID
  * Install [AxiamAuthentication] with an [AxiamClient]; on every call it extracts
  * the session token (`Authorization: Bearer` first, else the `axiam_access`
  * cookie), verifies it against AXIAM ([AxiamClient.verifySession], which applies
- * the full CONTRACT.md §10.1 minimum local-verification set: EdDSA/JWKS
+ * the full CONTRACT.md §10.1 minimum local-verification set: EdDSA or ES384 over the JWKS
  * signature with `alg` pinned before key lookup, REQUIRED `exp`, `nbf`, tenant
  * scoping, `iss` when configured, `aud`, and the refusal of permission tokens), and injects the [AxiamUser] into the call
  * (readable via [axiamUser]).

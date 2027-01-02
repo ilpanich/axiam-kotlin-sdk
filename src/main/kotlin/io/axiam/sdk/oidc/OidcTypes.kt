@@ -103,7 +103,7 @@ data class OidcConfiguration(
     val response_types_supported: List<String>,
     /** Subject identifier types the server supports. */
     val subject_types_supported: List<String>,
-    /** ID-token signing algorithms the server advertises. Informational only: §12.4 rule 1 pins verification to `EdDSA` regardless of what appears here. */
+    /** ID-token signing algorithms the server advertises. Informational only: §12.4 rule 1 accepts `EdDSA` and `ES384`, whatever appears here. */
     val id_token_signing_alg_values_supported: List<String>,
     /** Scopes the server supports. */
     val scopes_supported: List<String>,

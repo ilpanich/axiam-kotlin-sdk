@@ -1,5 +1,6 @@
 package io.axiam.sdk.internal
 
+import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.JWSObject
 import com.nimbusds.jose.JWSVerifier
 import com.nimbusds.jose.crypto.ECDSAVerifier
@@ -64,6 +65,9 @@ object DpopVerifier {
      * revisits.
      */
     val IAT_LEEWAY: Duration = Duration.ofSeconds(60)
+
+    /** §21.7.2 check 8: a longer `jti` is refused, and never reaches the store. */
+    private const val MAX_JTI_BYTES = 256
 
     private val LONGEST_LEEWAY: Duration = Duration.ofDays(36_500)
 
@@ -186,9 +190,12 @@ object DpopVerifier {
             throw AuthError("DPoP proof jwk carries private key material ($it) — RFC 9449 §4.3")
         }
 
-        // Checks 2 and 3 (second half) — the verifier is chosen by the KEY's
-        // own type, and the signature must verify under it.
-        val verifier = verifierFor(jwk)
+        // Checks 2 and 3 (second half) — the algorithm and the verifier are chosen by the KEY's
+        // own type, the header must name that algorithm, and the signature must verify under it.
+        val (algorithm, verifier) = verifierFor(jwk)
+        if (jws.header.algorithm != algorithm) {
+            throw AuthError("DPoP proof alg ${jws.header.algorithm} is not the algorithm of its key ($algorithm)")
+        }
         val ok = try {
             jws.verify(verifier)
         } catch (e: Exception) {
@@ -258,6 +265,9 @@ object DpopVerifier {
         // never going to verify.
         val jti = claims["jti"] as? String
         if (jti.isNullOrEmpty()) throw AuthError("DPoP proof is missing a non-empty jti")
+        if (jti.toByteArray(Charsets.UTF_8).size > MAX_JTI_BYTES) {
+            throw AuthError("DPoP proof jti is longer than $MAX_JTI_BYTES bytes")
+        }
         if (!jtiStore.claim(jti, iat.plus(request.leeway).plus(REPLAY_MARGIN))) {
             throw AuthError("DPoP proof jti has already been used (replay)")
         }
@@ -274,14 +284,16 @@ object DpopVerifier {
      * verifier is not reachable from here at all, which is what defeats the
      * public-key-as-shared-secret forgery.
      */
-    private fun verifierFor(jwk: JWK): JWSVerifier = try {
+    private fun verifierFor(jwk: JWK): Pair<JWSAlgorithm, JWSVerifier> = try {
         when {
-            jwk is RSAKey -> RSASSAVerifier(jwk.toRSAPublicKey())
-            jwk is ECKey && jwk.curve == Curve.P_256 -> ECDSAVerifier(jwk.toECPublicKey())
-            jwk is OctetKeyPair && jwk.curve == Curve.Ed25519 -> Ed25519Verifier(jwk.toPublicJWK())
+            jwk is RSAKey -> JWSAlgorithm.PS256 to RSASSAVerifier(jwk.toRSAPublicKey())
+            jwk is ECKey && jwk.curve == Curve.P_256 -> JWSAlgorithm.ES256 to ECDSAVerifier(jwk.toECPublicKey())
+            jwk is ECKey && jwk.curve == Curve.P_384 -> JWSAlgorithm.ES384 to ECDSAVerifier(jwk.toECPublicKey())
+            jwk is OctetKeyPair && jwk.curve == Curve.Ed25519 ->
+                JWSAlgorithm.EdDSA to Ed25519Verifier(jwk.toPublicJWK())
             else -> throw AuthError(
                 "DPoP proof key type is not permitted by CONTRACT.md §21.7.2 " +
-                    "(permitted: ES256, EdDSA, PS256)",
+                    "(permitted: PS256, ES256, ES384, EdDSA)",
             )
         }
     } catch (e: AuthError) {

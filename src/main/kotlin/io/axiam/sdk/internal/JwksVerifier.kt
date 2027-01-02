@@ -3,7 +3,6 @@ package io.axiam.sdk.internal
 import com.nimbusds.jose.Header
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.JWSHeader
-import com.nimbusds.jose.crypto.Ed25519Verifier
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.JWK
 import com.nimbusds.jose.jwk.JWKMatcher
@@ -11,7 +10,6 @@ import com.nimbusds.jose.jwk.JWKSelector
 import com.nimbusds.jose.jwk.JWKSet
 import com.nimbusds.jose.jwk.KeyType
 import com.nimbusds.jose.jwk.KeyUse
-import com.nimbusds.jose.jwk.OctetKeyPair
 import com.nimbusds.jose.jwk.source.RemoteJWKSet
 import com.nimbusds.jose.util.Base64URL
 import com.nimbusds.jwt.JWTClaimsSet
@@ -43,7 +41,7 @@ import kotlin.concurrent.withLock
 internal class JwksTls(val withIdentity: SSLSocketFactory?, val trustOnly: SSLSocketFactory?)
 
 /**
- * Local JWT verification against an EdDSA JWKS document, the §10 middleware's
+ * Local JWT verification against an EdDSA / ES384 JWKS document, the §10 middleware's
  * verification primitive — extended (never forked) by [verifyForIdToken] for
  * the CONTRACT.md §12.4 ID-token validation checklist.
  *
@@ -54,9 +52,10 @@ internal class JwksTls(val withIdentity: SSLSocketFactory?, val trustOnly: SSLSo
  * a failed refresh keeps the held keys for TTL + 300 s after the last
  * SUCCESSFUL fetch and no longer. See [selectKeyOrNull].
  *
- * **Algorithm pinning:** the header `alg` is checked against an EdDSA allowlist
- * BEFORE any key lookup, so the token's own `alg` never selects the
- * verification algorithm (algorithm-confusion defense).
+ * **Algorithm pinning:** the header `alg` is checked against a compiled-in list
+ * (`EdDSA`, `ES384`) BEFORE any key lookup, and each is bound to its key type:
+ * the signature is verified with the matching key's own algorithm
+ * (algorithm-confusion defense).
  *
  * **EdDSA/OKP note:** nimbus's `JWSVerificationKeySelector` cannot drive
  * Ed25519 verification (its `KeyConverter` cannot export an [OctetKeyPair] to a
@@ -138,7 +137,7 @@ class JwksVerifier private constructor(
     /**
      * **Signature-only primitive — NOT a guard** (CONTRACT.md §10.1).
      *
-     * Verifies [token]'s signature (alg pinned to EdDSA *before* key lookup,
+     * Verifies [token]'s signature (`alg` checked to be `EdDSA` or `ES384` *before* key lookup,
      * key taken from the cached/rotated JWKS) and returns its claims WITHOUT
      * checking a single claim: not `exp`, not `nbf`, not `tenant_id`, not
      * `iss`, not `aud`. A caller that stops here has not authenticated
@@ -149,7 +148,7 @@ class JwksVerifier private constructor(
      * exists only for integrators deliberately implementing their own policy,
      * who MUST then apply [assertLocalClaims] (or an equivalent) themselves.
      *
-     * @throws AuthError if the token is malformed, the alg is not EdDSA, no
+     * @throws AuthError if the token is malformed, the alg is not EdDSA or ES384, no
      *   matching key is found, or the signature is invalid.
      */
     fun verifySignatureOnlyUnchecked(token: String): JWTClaimsSet = verifiedJwt(token).claims()
@@ -272,8 +271,8 @@ class JwksVerifier private constructor(
         } catch (e: Exception) {
             throw AuthError("malformed token header: ${e.message}")
         }
-        if (JWSAlgorithm.EdDSA != rawHeader.algorithm) {
-            throw AuthError("unexpected JWS algorithm ${rawHeader.algorithm}: only EdDSA is accepted")
+        if (!Jwks.isSupported(rawHeader.algorithm)) {
+            throw AuthError("unexpected JWS algorithm ${rawHeader.algorithm}: only EdDSA and ES384 are accepted")
         }
 
         val jwt = try {
@@ -284,15 +283,10 @@ class JwksVerifier private constructor(
 
         val header = jwt.header
         val key = selectKeyOrNull(header)
-            ?: throw AuthError("no matching EdDSA key found in JWKS (kid=${header.keyID})")
-        val verifier = try {
-            Ed25519Verifier(key)
-        } catch (e: Exception) {
-            throw AuthError("failed to construct EdDSA verifier: ${e.message}")
-        }
+            ?: throw AuthError("no matching ${header.algorithm} key found in JWKS (kid=${header.keyID})")
 
         val valid = try {
-            jwt.verify(verifier)
+            Jwks.verifies(jwt, key)
         } catch (e: Exception) {
             throw AuthError("signature verification failed: ${e.message}")
         }
@@ -340,10 +334,10 @@ class JwksVerifier private constructor(
         } catch (e: Exception) {
             throw idTokenError("invalid_alg", "id_token header could not be parsed: ${e.message}")
         }
-        if (JWSAlgorithm.EdDSA != header.algorithm) {
+        if (!Jwks.isSupported(header.algorithm)) {
             throw idTokenError(
                 "invalid_alg",
-                "expected alg \"EdDSA\", got ${header.algorithm?.let { "\"$it\"" } ?: "no alg header"}",
+                "expected alg \"EdDSA\" or \"ES384\", got ${header.algorithm?.let { "\"$it\"" } ?: "no alg header"}",
             )
         }
 
@@ -354,15 +348,13 @@ class JwksVerifier private constructor(
         }
 
         val key = selectKeyOrNull(jwt.header)
-            ?: throw idTokenError("unknown_kid", "no matching EdDSA key found in JWKS (kid=${jwt.header.keyID})")
+            ?: throw idTokenError(
+                "unknown_kid",
+                "no matching ${jwt.header.algorithm} key found in JWKS (kid=${jwt.header.keyID})",
+            )
 
-        val verifier = try {
-            Ed25519Verifier(key)
-        } catch (e: Exception) {
-            throw idTokenError("invalid_signature", "failed to construct EdDSA verifier: ${e.message}")
-        }
         val valid = try {
-            jwt.verify(verifier)
+            Jwks.verifies(jwt, key)
         } catch (e: Exception) {
             throw idTokenError("invalid_signature", "signature verification failed: ${e.message}")
         }
@@ -401,7 +393,7 @@ class JwksVerifier private constructor(
         AuthError("id_token validation failed ($reason): $detail", reason)
 
     /**
-     * Resolves the EdDSA key matching [header]'s `kid`. Returns `null` — never
+     * Resolves the key, of the type the header's `alg` is bound to, matching [header]'s `kid`. Returns `null` — never
      * throws — on ANY failure to produce a match: no `kid` header, a `kid`
      * absent from the key set, or the fetch itself failing (a 5xx, a timeout).
      * Both [verifySignatureOnlyUnchecked] and [verifyForIdToken] treat a `null`
@@ -417,15 +409,16 @@ class JwksVerifier private constructor(
      * caller that is interrupted records nothing. A failed refresh keeps the held keys, which
      * verify until exactly TTL + 300 s after the last SUCCESSFUL fetch (the anchor) and not after.
      */
-    private fun selectKeyOrNull(header: JWSHeader): OctetKeyPair? {
+    private fun selectKeyOrNull(header: JWSHeader): JWK? {
         if (header.keyID.isNullOrEmpty()) return null
 
+        val es384 = header.algorithm == JWSAlgorithm.ES384
         val matcher = JWKMatcher.Builder()
-            .keyType(KeyType.OKP)
+            .keyType(if (es384) KeyType.EC else KeyType.OKP)
             .keyID(header.keyID)
             .keyUses(KeyUse.SIGNATURE, null)
-            .algorithms(JWSAlgorithm.EdDSA, null)
-            .curves(Curve.Ed25519)
+            .algorithms(header.algorithm, null)
+            .curves(if (es384) Curve.P_384 else Curve.Ed25519)
             .build()
         val selector = JWKSelector(matcher)
 
@@ -436,7 +429,7 @@ class JwksVerifier private constructor(
         cached?.let { snapshot ->
             val t = clock()
             if (t - snapshot.atNanos in 0 until snapshot.ttlNanos) {
-                firstOctetKeyPair(selector.select(snapshot.keys))?.let { return it }
+                selector.select(snapshot.keys).firstOrNull()?.let { return it }
                 val last = lastFetchNanos
                 if (last != 0L && t - last in 0 until UNKNOWN_KID_COOLDOWN_NANOS) return null
             }
@@ -449,7 +442,7 @@ class JwksVerifier private constructor(
             // Held keys verify until TTL + 300 s after the anchor (the last successful
             // fetch), strictly, and not after — whatever the cause of the failures.
             val usable = current?.takeIf { now - it.atNanos in 0 until it.ttlNanos + MAX_STALE_NANOS }
-            val held = usable?.let { firstOctetKeyPair(selector.select(it.keys)) }
+            val held = usable?.let { selector.select(it.keys).firstOrNull() }
             val fresh = current != null && now - current.atNanos in 0 until current.ttlNanos
             if (fresh && held != null) return held
             var flight = inFlight
@@ -476,7 +469,7 @@ class JwksVerifier private constructor(
         return refreshLock.withLock {
             val now = clock()
             cached?.takeIf { now - it.atNanos in 0 until it.ttlNanos + MAX_STALE_NANOS }
-                ?.let { firstOctetKeyPair(selector.select(it.keys)) }
+                ?.let { selector.select(it.keys).firstOrNull() }
         }
     }
 
@@ -637,9 +630,6 @@ class JwksVerifier private constructor(
         if (seconds < 0) return MAX_TTL_NANOS
         return minOf(seconds, MAX_TTL_NANOS / 1_000_000_000L) * 1_000_000_000L
     }
-
-    private fun firstOctetKeyPair(jwks: List<JWK>): OctetKeyPair? =
-        jwks.filterIsInstance<OctetKeyPair>().firstOrNull()
 
     companion object {
         private val LOG: java.util.logging.Logger =

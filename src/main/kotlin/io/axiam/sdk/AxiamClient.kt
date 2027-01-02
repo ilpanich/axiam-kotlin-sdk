@@ -266,6 +266,7 @@ class AxiamClient private constructor(
         val tenantId: String,
         val expectedIssuer: String?,
         val revocationFeed: RevocationFeed?,
+        val epochSeconds: () -> Long,
         val guardPolicy: GuardPolicy,
         val httpClient: OkHttpClient,
         val refreshGuard: RefreshGuard,
@@ -379,6 +380,7 @@ class AxiamClient private constructor(
                     presentsClientCertificate = b.clientCertPem != null,
                     // §6: the JWKS fetch (an ID or logout token's key set) uses the same TLS stack.
                     jwksTls = jwksTls,
+                    epochSeconds = b.epochSeconds,
                     // §5.2 rule 1 / "For C-12" answer 5: every SSO/federation
                     // completion establishes a session with no LoginUserInfo to
                     // read a reach from — reset the gate exactly as
@@ -402,6 +404,7 @@ class AxiamClient private constructor(
                     tenantId = tenantId,
                     expectedIssuer = b.expectedIssuer,
                     revocationFeed = b.revocationFeed,
+                    epochSeconds = b.epochSeconds,
                     guardPolicy = GuardPolicy(
                         b.expectedAudience,
                         b.expectedAudiences,
@@ -1661,7 +1664,7 @@ class AxiamClient private constructor(
      * returns the [AxiamUser] to inject.
      *
      * Applies the CONTRACT.md §10.1 **minimum local-verification set** in
-     * full — EdDSA signature against the org JWKS with `alg` pinned before
+     * full — EdDSA or ES384 signature against the org JWKS with `alg` checked before
      * key lookup, REQUIRED `exp`, `nbf` when present, REQUIRED `tenant_id`
      * asserted against the configured tenant, `iss`/`aud` when this client
      * was configured with an expected value (see [Builder.expectedIssuer] /
@@ -1727,6 +1730,7 @@ class AxiamClient private constructor(
             claims = claims,
             configuredTenantId = tenantId,
             expectedIssuer = expectedIssuer,
+            nowEpochSec = core.epochSeconds(),
         )
         // Rule 6 — at least one of the expected audiences, unless the application opted out.
         if (!policy.acceptAnyTenantAudience && claims.audience.orEmpty().none { it in policy.audiences }) {
@@ -1778,7 +1782,7 @@ class AxiamClient private constructor(
             roles ?: emptyList(),
             scopes,
             rolesClaimPresent = roles != null,
-            permissions = JwksVerifier.unexpiredPermissions(claims),
+            permissions = JwksVerifier.unexpiredPermissions(claims, core.epochSeconds()),
         )
     }
 
@@ -3638,6 +3642,9 @@ class AxiamClient private constructor(
         internal var acceptAnyTenantAudience: Boolean = false
         internal var acceptPermissionTokens: Boolean = false
         internal var revocationFeed: RevocationFeed? = null
+
+        /** Test seam: the wall clock token times are judged against, in epoch seconds. */
+        internal var epochSeconds: () -> Long = { System.currentTimeMillis() / 1000 }
         internal var actingTenant: UUID? = null
 
         /**

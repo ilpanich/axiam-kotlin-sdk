@@ -1,5 +1,7 @@
 package io.axiam.sdk
 
+import io.axiam.sdk.errors.AxiamException
+import io.axiam.sdk.internal.DpopVerifier
 import io.axiam.sdk.management.ApplyReport
 import io.axiam.sdk.management.ManagementManifest
 import io.axiam.sdk.management.ManagementPlan
@@ -10,6 +12,11 @@ import io.axiam.sdk.reactor.ReactorProtocol
 import io.axiam.sdk.reactor.ReactorServeOptions
 import io.axiam.sdk.reactor.ReactorTransport
 import io.axiam.sdk.reactor.reactorServe
+import io.axiam.sdk.oidc.OidcExchangeParams
+import io.axiam.sdk.ssf.SetVerificationError
+import io.axiam.sdk.ssf.SsfKeySource
+import io.axiam.sdk.ssf.SsfReceiver
+import io.axiam.sdk.ssf.SsfReceiverConfig
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -22,6 +29,8 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.time.Clock
@@ -269,6 +278,114 @@ class ConformanceVectorsTest {
                     }
                     else -> error("unknown expect: $expect")
                 }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ jws (TA-45)
+
+    @Test
+    fun `jws`() {
+        val shared = group("jws")
+        val now = shared.text("now").toLong()
+        val issuer = shared.text("issuer")
+        val tenant = shared.text("tenant_id")
+        val audience = shared.getValue("audience").obj()
+        each("jws") { case ->
+            val token = case.text("token")
+            val server = MockWebServer()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    when (request.path!!.substringBefore('?')) {
+                        "/oauth2/jwks" -> TestSupport.json(200, case.getValue("jwks").toString())
+                        "/.well-known/openid-configuration" -> TestSupport.json(
+                            200, discoveryDocument(issuer, server.url("/").toString().trimEnd('/')),
+                        )
+                        "/oauth2/token" -> TestSupport.json(
+                            200,
+                            """{"access_token":"a","token_type":"Bearer","expires_in":900,"id_token":"$token"}""",
+                        )
+                        else -> MockResponse().setResponseCode(404)
+                    }
+            }
+            server.start()
+            val builder = AxiamClient.builder(server.url("/").toString(), tenant)
+                .expectedIssuer(issuer)
+                .expectedAudience(audience.text("access_token"))
+                .oidcClientId(audience.text("id_token"))
+            builder.epochSeconds = { now }
+            builder.build().use { client ->
+                try {
+                    val verify: () -> Unit = when (val kind = case.text("kind")) {
+                        "access_token" -> ({ client.verifySession(token) })
+                        "id_token" -> ({
+                            runBlocking {
+                                client.oidcExchange(
+                                    OidcExchangeParams(
+                                        "code", Sensitive.of("verifier"), "https://app.example.test/cb",
+                                        shared.text("nonce"),
+                                    ),
+                                )
+                            }
+                        })
+                        "logout_token" -> ({ runBlocking { client.verifyLogoutToken(token) } })
+                        "set" -> ({
+                            val receiver = SsfReceiver(
+                                client,
+                                SsfReceiverConfig(
+                                    issuer = issuer,
+                                    audience = audience.text("set"),
+                                    keys = SsfKeySource.JwksUri(server.url("/oauth2/jwks").toString()),
+                                ),
+                                Clock.fixed(Instant.ofEpochSecond(now), ZoneOffset.UTC),
+                            )
+                            runBlocking { receiver.verifySet(token) }
+                        })
+                        else -> error("unknown kind: $kind")
+                    }
+                    expectOutcome(case.text("expect"), verify)
+                } finally {
+                    server.shutdown()
+                }
+            }
+        }
+    }
+
+    private fun discoveryDocument(issuer: String, base: String): String =
+        """{"issuer":"$issuer","authorization_endpoint":"$base/oauth2/authorize",""" +
+            """"token_endpoint":"$base/oauth2/token","userinfo_endpoint":"$base/oauth2/userinfo",""" +
+            """"jwks_uri":"$base/oauth2/jwks","revocation_endpoint":"$base/oauth2/revoke",""" +
+            """"introspection_endpoint":"$base/oauth2/introspect","response_types_supported":["code"],""" +
+            """"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["EdDSA"],""" +
+            """"scopes_supported":["openid"],"token_endpoint_auth_methods_supported":["client_secret_post"],""" +
+            """"claims_supported":["sub"],"grant_types_supported":["authorization_code"]}"""
+
+    /** `accept` must return; `refuse` must end in one of the SDK's own errors. */
+    private fun expectOutcome(expect: String, run: () -> Unit) {
+        when (expect) {
+            "accept" -> run()
+            "refuse" -> assertThrows(RuntimeException::class.java) { run() }.let {
+                assertTrue(it is AxiamException || it is SetVerificationError, "refused with $it")
+            }
+            else -> error("unknown expect: $expect")
+        }
+    }
+
+    // ------------------------------------------------------------------ dpop_algorithms (TA-45)
+
+    @Test
+    fun `dpop_algorithms`() {
+        val shared = group("dpop_algorithms")
+        each("dpop_algorithms") { case ->
+            val request = DpopVerifier.DpopRequest(
+                httpMethod = shared.text("method"),
+                httpUri = shared.text("url"),
+                accessToken = shared.text("access_token"),
+                now = Instant.ofEpochSecond(shared.text("now").toLong()),
+            )
+            expectOutcome(case.text("expect")) {
+                val jkt = DpopVerifier.verifyProof(case.text("proof"), request) { _, _ -> true }
+                case.textOrNull("jkt")?.let { assertEquals(it, jkt) }
             }
         }
     }
