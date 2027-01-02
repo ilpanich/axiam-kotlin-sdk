@@ -284,3 +284,13 @@ data class SsfReceiverConfig(
     val replayWindow: Duration = SsfReceiver.MIN_REPLAY_WINDOW,
     val replayStore: ReplayStore = MemoryReplayStore(),
 )
+
+/**
+ * A [SsfReceiver.poll] was cancelled after it had accepted SETs (CONTRACT.md §32.7). Their `jti`s
+ * are recorded, so [result] is the only place they are handed out: process and acknowledge its
+ * events. [SsfPollResult.unjudged] lists the SETs that were not judged.
+ *
+ * It is a [java.util.concurrent.CancellationException], so the coroutine stays cancelled.
+ */
+class SsfPollCancelledException(val result: SsfPollResult) :
+    java.util.concurrent.CancellationException("ssf.poll was cancelled after it had accepted SETs")

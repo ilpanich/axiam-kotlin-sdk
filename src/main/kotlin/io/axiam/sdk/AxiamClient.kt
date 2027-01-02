@@ -28,6 +28,7 @@ import io.axiam.sdk.internal.NoSessionCredentialsNetworkInterceptor
 import io.axiam.sdk.internal.RefreshGuard
 import io.axiam.sdk.internal.RevocationFeed
 import io.axiam.sdk.internal.SessionState
+import io.axiam.sdk.internal.Sessionless
 import io.axiam.sdk.internal.TlsFactory
 import io.axiam.sdk.oidc.AuthorizationRequest
 import io.axiam.sdk.oidc.DeviceAuthorization
@@ -403,7 +404,8 @@ class AxiamClient private constructor(
                     baseUrl = baseUrl,
                     tenantId = tenantId,
                     expectedIssuer = b.expectedIssuer,
-                    revocationFeed = b.revocationFeed,
+                    revocationFeed = b.revocationFeed
+                        ?: b.revocationFeedInterval?.let { RevocationFeed(Sessionless.of(httpClient), baseUrl, it) },
                     epochSeconds = b.epochSeconds,
                     guardPolicy = GuardPolicy(
                         b.expectedAudience,
@@ -3705,6 +3707,17 @@ class AxiamClient private constructor(
          * the guards that should poll once between them rather than once each.
          */
         fun revocationFeed(feed: RevocationFeed) = apply { revocationFeed = feed }
+
+        /**
+         * As the other `revocationFeed`, with a feed of this deployment's base URL built on the
+         * client's own HTTP stack (its `customCa`, client identity and TLS floor) and carrying
+         * nothing of its session (CONTRACT.md §10.4 rule 2).
+         */
+        @JvmOverloads
+        fun revocationFeed(pollIntervalSeconds: Long = RevocationFeed.DEFAULT_POLL_INTERVAL_SECONDS) =
+            apply { revocationFeedInterval = pollIntervalSeconds }
+
+        internal var revocationFeedInterval: Long? = null
 
         /**
          * The audience the §10 guard ([AxiamClient.verifySession] and the Ktor

@@ -22,10 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the event's `timeout_ms`. `ReactorProtocol.canonicalEventBytes` now returns the received bytes
   with the signature value replaced by `null`, and throws on a body that does not end in one; ids in
   an event are accepted in the `8-4-4-4-12` form only.
-- `ES384` (P-384) is accepted beside `EdDSA` for access tokens, ID tokens, logout tokens and security
+- **Breaking.** `ES384` (P-384) is accepted beside `EdDSA` for access tokens, ID tokens, logout tokens and security
   event tokens, each algorithm bound to its key type (contract 1.77). DPoP proofs are accepted with
   `PS256`, `ES256`, `ES384` or `EdDSA`, the header naming the algorithm of the embedded key: an `RS256`
   proof, which was accepted before, and a `jti` of more than 256 bytes are now refused.
+- The revocation feed no longer fetches on the request path: one fetch at a time runs in the
+  background with a 5 s deadline, only the first is waited for, the held set ages out after the
+  document's `ttl`, and three failures in a row are logged once. `Builder.revocationFeed()` with no
+  feed builds one on the client's own HTTP stack.
+- `SsfReceiver`: cancelling a caller no longer counts as a failed or limited key fetch, SETs that need
+  the same keys share one fetch, and a cancelled `poll` that had accepted SETs throws
+  `SsfPollCancelledException` carrying them, where they were lost before.
 
 ## [1.9.0] - 2026-12-31
 

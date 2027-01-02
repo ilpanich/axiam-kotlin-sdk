@@ -2,6 +2,7 @@ package io.axiam.sdk
 
 import io.axiam.sdk.errors.AxiamException
 import io.axiam.sdk.internal.DpopVerifier
+import io.axiam.sdk.internal.RevocationFeed
 import io.axiam.sdk.management.ApplyReport
 import io.axiam.sdk.management.ManagementManifest
 import io.axiam.sdk.management.ManagementPlan
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -386,6 +388,38 @@ class ConformanceVectorsTest {
             expectOutcome(case.text("expect")) {
                 val jkt = DpopVerifier.verifyProof(case.text("proof"), request) { _, _ -> true }
                 case.textOrNull("jkt")?.let { assertEquals(it, jkt) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ revocation_feed (TA-43)
+
+    @Test
+    fun `revocation_feed`() {
+        val heldSid = group("revocation_feed").text("held_sid")
+        val first = """{"alg":"SHA-256","ttl":900,"revoked":["${RevocationFeed.entryFor(heldSid)}"]}"""
+        each("revocation_feed") { case ->
+            val server = MockWebServer()
+            server.enqueue(TestSupport.json(200, first))
+            server.enqueue(TestSupport.json(case.text("status").toInt(), case.text("body")))
+            server.start()
+            try {
+                val feed = RevocationFeed(OkHttpClient(), server.url("/").toString())
+                assertTrue(feed.isRevoked(heldSid))
+                feed.refresh()
+                case.getValue("revoked").arr().map { it.text() }.forEach {
+                    assertTrue(feed.isRevoked(it), "$it is revoked")
+                }
+                case.getValue("admitted").arr().map { it.text() }.forEach {
+                    assertTrue(!feed.isRevoked(it), "$it is admitted")
+                }
+                when (val set = case.text("set")) {
+                    "replaced" -> assertTrue(case.getValue("revoked").arr().none { it.text() == heldSid })
+                    "kept" -> assertTrue(feed.isRevoked(heldSid))
+                    else -> error("unknown set: $set")
+                }
+            } finally {
+                server.shutdown()
             }
         }
     }

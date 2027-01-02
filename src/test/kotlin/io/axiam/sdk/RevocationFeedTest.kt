@@ -16,6 +16,9 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -24,6 +27,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.Date
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -239,6 +245,9 @@ class RevocationFeedTest {
         nanos += (RevocationFeed.DEFAULT_POLL_INTERVAL_SECONDS + 1) * 1_000_000_000L
         f.isRevoked(liveSid)
 
+        // The refetch runs behind the check (contract 1.77).
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (feedFetches.get() < 2 && System.nanoTime() < deadline) Thread.sleep(10)
         assertEquals(2, feedFetches.get())
     }
 
@@ -328,6 +337,130 @@ class RevocationFeedTest {
             jwt.sign(Ed25519Signer(signingKey))
 
             assertThrows(AuthError::class.java) { c.verifySession(jwt.serialize()) }
+        }
+    }
+
+    // ---- contract 1.77: in the background, in one flight -------------------
+
+    private fun slowFeed(delayMillis: Long): MockResponse =
+        MockResponse().setResponseCode(200)
+            .setBody(document(entries = listOf(RevocationFeed.entryFor(revokedSid))))
+            .setBodyDelay(delayMillis, TimeUnit.MILLISECONDS)
+
+    /** Answers every request with [response] and counts them. */
+    private fun answering(response: () -> MockResponse) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                feedFetches.incrementAndGet()
+                return response()
+            }
+        }
+    }
+
+    private fun <T> concurrently(times: Int, block: () -> T): List<T> {
+        val pool = Executors.newFixedThreadPool(times)
+        try {
+            return pool.invokeAll(List(times) { Callable { block() } }).map { it.get(30, TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun elapsedMillis(block: () -> Unit): Long {
+        val started = System.nanoTime()
+        block()
+        return (System.nanoTime() - started) / 1_000_000
+    }
+
+    @Test
+    fun `twenty checks on a stale set do not wait and make one request`() {
+        answering { slowFeed(0) }
+        val f = feed()
+        var nanos = 1_000_000_000L
+        f.nanoTime = { nanos }
+        f.isRevoked(liveSid)
+        nanos += 31 * 1_000_000_000L
+        answering { slowFeed(2_000) }
+        val took = elapsedMillis { assertTrue(concurrently(20) { f.isRevoked(revokedSid) }.all { it }) }
+
+        assertTrue(took < 1_500, "took $took ms")
+        f.refresh()
+        assertEquals(2, feedFetches.get())
+    }
+
+    @Test
+    fun `twenty checks before the first answer share one request`() {
+        answering { slowFeed(500) }
+        val f = feed()
+
+        assertTrue(concurrently(20) { f.isRevoked(revokedSid) }.all { it })
+        assertEquals(1, feedFetches.get())
+    }
+
+    @Test
+    fun `interrupting the caller that started the first fetch stops nothing`() {
+        answering { slowFeed(700) }
+        val f = feed()
+        val first = Thread { f.isRevoked(revokedSid) }.apply { start() }
+        while (feedFetches.get() == 0) Thread.sleep(10)
+        first.interrupt()
+        first.join(5_000)
+
+        assertTrue(f.isRevoked(revokedSid))
+        assertEquals(1, feedFetches.get())
+    }
+
+    @Test
+    fun `a silent feed holds no check longer than the fetch timeout`() {
+        answering { MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) }
+        val f = feed()
+        f.fetchTimeoutMillis = 500
+
+        val took = elapsedMillis { assertFalse(f.isRevoked(revokedSid)) }
+
+        assertTrue(took < 3_000, "took $took ms")
+    }
+
+    @Test
+    fun `the held set is gone after its ttl`() {
+        answering { slowFeed(0) }
+        val f = feed()
+        var nanos = 1_000_000_000L
+        f.nanoTime = { nanos }
+        assertTrue(f.isRevoked(revokedSid))
+        answering { MockResponse().setResponseCode(500) }
+        nanos += 899 * 1_000_000_000L
+        f.refresh()
+        assertTrue(f.isRevoked(revokedSid))
+        nanos += 2 * 1_000_000_000L
+
+        assertFalse(f.isRevoked(revokedSid))
+    }
+
+    @Test
+    fun `a feed the builder makes uses the client's CA`() {
+        val authority = HeldCertificate.Builder().certificateAuthority(0).build()
+        val leaf = HeldCertificate.Builder().addSubjectAlternativeName("localhost").signedBy(authority).build()
+        val tls = MockWebServer()
+        tls.useHttps(HandshakeCertificates.Builder().heldCertificate(leaf).build().sslSocketFactory(), false)
+        tls.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path == "/oauth2/jwks") {
+                    TestSupport.json(200, JWKSet(signingKey.toPublicJWK()).toString())
+                } else {
+                    slowFeed(0)
+                }
+        }
+        tls.start()
+        try {
+            AxiamClient.builder("https://localhost:${tls.port}", TestSupport.TENANT_ID)
+                .acceptAnyTenantAudience()
+                .customCa(authority.certificatePem().toByteArray())
+                .revocationFeed()
+                .build()
+                .use { c -> assertThrows(AuthError::class.java) { c.verifySession(tokenWithSid(revokedSid)) } }
+        } finally {
+            tls.shutdown()
         }
     }
 

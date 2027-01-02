@@ -19,7 +19,11 @@ import io.axiam.sdk.internal.OneShotBody
 import io.axiam.sdk.internal.Sessionless
 import io.axiam.sdk.telemetry.TelemetryEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -114,6 +118,8 @@ class SsfReceiver private constructor(
     private val bare: OkHttpClient by lazy { Sessionless.of(client.okHttpClient()) }
 
     private val keyLock = Mutex()
+    private val fetches = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var flight: Deferred<JWKSet>? = null
     private var jwksUrl: HttpUrl? = null
     private var jwks: JWKSet? = null
     private var jwksFetchedNanos: Long = 0L
@@ -203,6 +209,10 @@ class SsfReceiver private constructor(
      * (§19.1); when it had accepted none, it raises the failure (a
      * [NetworkError] for a fetch), having recorded nothing.
      *
+     * **A cancelled `poll`** that had already accepted a SET throws [SsfPollCancelledException],
+     * a [CancellationException] carrying what it judged. Catch it inside the cancelled coroutine:
+     * `withTimeout` replaces it at its own boundary. Acknowledge those events once processed.
+     *
      * @param streamId the stream's id (path-escaped)
      * @param options what to send
      * @return the verified events and the refused SETs, apart, and any SETs
@@ -267,7 +277,11 @@ class SsfReceiver private constructor(
             } catch (e: SetVerificationError) {
                 refused += RefusedSet(jti, e.failureReason)
             } catch (e: CancellationException) {
-                throw e
+                // §32.7: the SETs already accepted are recorded, so they travel with the cancellation.
+                if (events.isEmpty()) throw e
+                throw SsfPollCancelledException(
+                    SsfPollResult(events, moreAvailable, refused, sets.drop(index).map { it.key }),
+                ).also { it.initCause(e) }
             } catch (e: Exception) {
                 // §34.2 P1/P3: a key fetch or a replay store that cannot answer
                 // is no verdict, and this SET and every one after it are left
@@ -413,41 +427,56 @@ class SsfReceiver private constructor(
      * A fetch failure is a [NetworkError], never `null`: an unreachable JWKS is
      * not a verdict on the SET.
      */
-    private suspend fun keyFor(kid: String, alg: JWSAlgorithm): JWK? = keyLock.withLock {
-        val current = jwks?.takeIf { nanoTime() - jwksFetchedNanos < JWKS_CACHE_LIFETIME.toNanos() }
-        val cached = current ?: fill()
-        find(cached, kid, alg)?.let { return@withLock it }
-        val now = nanoTime()
-        if (withinRefetchLimit(now)) return@withLock null
-        lastCountedFetchNanos = now
-        find(store(fetchJwks()), kid, alg)
+    private suspend fun keyFor(kid: String, alg: JWSAlgorithm): JWK? {
+        keyLock.withLock { freshKeys()?.let { find(it, kid, alg) } }?.let { return it }
+        // An empty or expired cache is filled; a miss in a cached set is "the refetch" of step 4.
+        val filled = keyLock.withLock { if (freshKeys() == null) fetch(fill = true) else null }?.await()
+        filled?.let { find(it, kid, alg) }?.let { return it }
+        val refetched = keyLock.withLock { fetch(fill = false) }?.await() ?: keyLock.withLock { jwks }
+        return refetched?.let { find(it, kid, alg) }
     }
 
+    /** The cached set, while it is within its lifetime. Call with [keyLock] held. */
+    private fun freshKeys(): JWKSet? = jwks?.takeIf { nanoTime() - jwksFetchedNanos < JWKS_CACHE_LIFETIME.toNanos() }
+
     /**
-     * Fills an empty or expired cache (CONTRACT.md §34.2 P6, contract 1.60).
+     * The one JWKS fetch in flight, starting it when there is none. Call with [keyLock] held.
      *
-     * A fill is not "the refetch" of step 4: one that **succeeds** is not
-     * counted, so an unknown `kid` right after it is refetched once. One that
-     * **fails** is counted, so a JWKS outage is not one fetch per SET: within
-     * the minute after it the next SET makes no fetch and is left unjudged — a
-     * [NetworkError], not a verdict.
+     * The fetch belongs to the receiver, not to the caller that started it: cancelling that caller
+     * stops neither the fetch nor the waiting of others, and counts as nothing (§32.7).
+     *
+     * A fill is not "the refetch" of step 4: one that **succeeds** is not counted, so an unknown
+     * `kid` right after it is refetched once. A refetch, and a fill that **fails**, are counted
+     * (CONTRACT.md §34.2 P6): within the minute after it a refetch answers `null` (no such key),
+     * and an empty cache is not filled (a [NetworkError]: the SET is left unjudged).
      */
-    private suspend fun fill(): JWKSet {
+    private fun fetch(fill: Boolean): Deferred<JWKSet>? {
+        flight?.let { return it }
         val now = nanoTime()
         if (withinRefetchLimit(now)) {
+            if (!fill) return null
             throw NetworkError(
                 "ssf.jwks: the last JWKS fetch failed less than a minute ago and none is made " +
                     "within the minute (CONTRACT.md §32.7 step 4); this SET is left unjudged",
             )
         }
-        return try {
-            store(fetchJwks())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            lastCountedFetchNanos = now
-            throw e
-        }
+        if (!fill) lastCountedFetchNanos = now
+        return fetches.async {
+            try {
+                val fresh = fetchJwks()
+                keyLock.withLock {
+                    store(fresh)
+                    flight = null
+                }
+                fresh
+            } catch (e: Exception) {
+                keyLock.withLock {
+                    lastCountedFetchNanos = now
+                    flight = null
+                }
+                throw e
+            }
+        }.also { flight = it }
     }
 
     /** Whether a counted fetch (a refetch, or a failed fetch of any kind) was made under a minute ago. */
